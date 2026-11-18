@@ -19,6 +19,10 @@
 package asmgen
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -58,6 +62,13 @@ func TestNewSignatureLaysOutTheABI0Frame(t *testing.T) {
 			results:   []Parameter{{Name: "ret", Kind: ParameterByte}},
 			frame:     "$0-33",
 			operands:  map[string]string{"b_len": "b_len+24(FP)", "ret": "ret+32(FP)"},
+		},
+		{
+			name:      "trailing float32 without results is not padded",
+			arguments: []Parameter{{Name: "dst", Kind: ParameterSlice}, {Name: "a", Kind: ParameterSlice}, {Name: "k", Kind: ParameterFloat32}},
+			results:   nil,
+			frame:     "$0-52",
+			operands:  map[string]string{"k": "k+48(FP)"},
 		},
 		{
 			name: "small scalars align naturally",
@@ -163,4 +174,108 @@ func TestScalarSizeRejectsCompositeKinds(t *testing.T) {
 		_, ok := scalarSize(kind)
 		assert.False(t, ok, "kind %d", kind)
 	}
+}
+
+func TestSignatureFramesPassGoVet(t *testing.T) {
+	t.Parallel()
+
+	if testing.Short() {
+		t.Skip("runs go vet on a generated package")
+	}
+	goBinary, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go tool not found in PATH")
+	}
+	functions := []struct {
+		name      string
+		arguments []Parameter
+		results   []Parameter
+	}{
+		{name: "scaleNoResult", arguments: []Parameter{{Name: "dst", Kind: ParameterSlice}, {Name: "k", Kind: ParameterFloat32}}},
+		{name: "narrowOnly", arguments: []Parameter{{Name: "x", Kind: ParameterWord32}}},
+		{
+			name: "everyScalar",
+			arguments: []Parameter{
+				{Name: "b", Kind: ParameterByte}, {Name: "i8", Kind: ParameterInt8}, {Name: "w16", Kind: ParameterWord16},
+				{Name: "i16", Kind: ParameterInt16}, {Name: "w32", Kind: ParameterWord32}, {Name: "f32", Kind: ParameterFloat32},
+				{Name: "f64", Kind: ParameterFloat64}, {Name: "w", Kind: ParameterWord},
+			},
+			results: []Parameter{{Name: "ret", Kind: ParameterWord}},
+		},
+		{
+			name:      "stringToPair",
+			arguments: []Parameter{{Name: "s", Kind: ParameterString}, {Name: "d", Kind: ParameterFloat64}},
+			results:   []Parameter{{Name: "r1", Kind: ParameterFloat32}, {Name: "r2", Kind: ParameterByte}},
+		},
+		{name: "resultOnly", results: []Parameter{{Name: "ret", Kind: ParameterWord}}},
+		{name: "narrowResult", arguments: []Parameter{{Name: "a", Kind: ParameterInt8}}, results: []Parameter{{Name: "ret", Kind: ParameterInt16}}},
+	}
+	moves := map[string]map[ParameterKind]string{
+		"amd64": {
+			ParameterWord: "MOVQ", ParameterWord32: "MOVL", ParameterByte: "MOVB", ParameterInt8: "MOVB",
+			ParameterWord16: "MOVW", ParameterInt16: "MOVW", ParameterFloat64: "MOVSD", ParameterFloat32: "MOVSS",
+		},
+		"arm64": {
+			ParameterWord: "MOVD", ParameterWord32: "MOVW", ParameterByte: "MOVB", ParameterInt8: "MOVB",
+			ParameterWord16: "MOVH", ParameterInt16: "MOVH", ParameterFloat64: "FMOVD", ParameterFloat32: "FMOVS",
+		},
+	}
+	registers := map[string][2]string{"amd64": {"AX", "X0"}, "arm64": {"R0", "F0"}}
+	goTypes := map[ParameterKind]string{
+		ParameterWord: "int64", ParameterWord32: "int32", ParameterByte: "byte", ParameterInt8: "int8",
+		ParameterWord16: "uint16", ParameterInt16: "int16", ParameterFloat64: "float64", ParameterFloat32: "float32",
+		ParameterSlice: "[]float32", ParameterString: "string",
+	}
+
+	directory := t.TempDir()
+	declarations := []string{"package probe\n"}
+	assembly := map[string][]string{"amd64": {"#include \"textflag.h\"\n"}, "arm64": {"#include \"textflag.h\"\n"}}
+	for _, function := range functions {
+		signature, err := NewSignature(function.arguments, function.results)
+		require.NoError(t, err)
+		frame, err := signature.FrameSize(0)
+		require.NoError(t, err)
+		declarations = append(declarations, "func "+function.name+"("+goParameters(function.arguments, goTypes)+") ("+
+			goParameters(function.results, goTypes)+")\n")
+		resultNames := make(map[string]bool)
+		for _, result := range function.results {
+			resultNames[result.Name] = true
+		}
+		for architecture, table := range moves {
+			lines := []string{"TEXT \u00b7" + function.name + "(SB), NOSPLIT, " + frame}
+			for _, slot := range signature.Slots() {
+				register := registers[architecture][0]
+				if slot.Kind == ParameterFloat64 || slot.Kind == ParameterFloat32 {
+					register = registers[architecture][1]
+				}
+				if resultNames[slot.Name] {
+					lines = append(lines, "\t"+table[slot.Kind]+" "+register+", "+slot.Operand())
+					continue
+				}
+				lines = append(lines, "\t"+table[slot.Kind]+" "+slot.Operand()+", "+register)
+			}
+			assembly[architecture] = append(assembly[architecture], strings.Join(append(lines, "\tRET"), "\n")+"\n")
+		}
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(directory, "go.mod"), []byte("module probe\n\ngo 1.27.0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(directory, "probe.go"), []byte(strings.Join(declarations, "\n")), 0o600))
+	for architecture, lines := range assembly {
+		path := filepath.Join(directory, "probe_"+architecture+".s")
+		require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600))
+	}
+	for architecture, lines := range assembly {
+		vet := exec.CommandContext(t.Context(), goBinary, "vet", "./...")
+		vet.Dir = directory
+		vet.Env = append(os.Environ(), "GOWORK=off", "GOOS=linux", "GOARCH="+architecture)
+		output, err := vet.CombinedOutput()
+		require.NoErrorf(t, err, "go vet rejected the %s frames:\n%s\n%s", architecture, output, strings.Join(lines, "\n"))
+	}
+}
+
+func goParameters(parameters []Parameter, goTypes map[ParameterKind]string) string {
+	parts := make([]string, 0, len(parameters))
+	for _, parameter := range parameters {
+		parts = append(parts, parameter.Name+" "+goTypes[parameter.Kind])
+	}
+	return strings.Join(parts, ", ")
 }

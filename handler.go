@@ -23,46 +23,34 @@ package asmgen
 // handler's Emit function expects, allowing domain-specific handlers to require
 // domain-specific adapter methods.
 type HandlerDefinition[A ArchitecturePort] struct {
-	// CommentFunction generates the comment text for a specific architecture. When set, it
-	// overrides the Comment field.
+	// CommentFunction overrides Comment with text generated for each architecture.
 	CommentFunction func(arch Architecture) string
 
-	// Emit generates the handler body by calling abstract operations on the architecture
-	// adapter.
+	// Emit generates the handler body through the architecture adapter.
+	//
+	// Failures reported with emitter.Fail and recovered panics are wrapped in
+	// ErrHandlerEmission.
 	Emit func(emitter *Emitter, architecture A)
 
 	// Name is the Go symbol name for the TEXT directive (e.g. "handlerAddInt").
 	Name string
 
-	// Comment is the text placed above the TEXT directive, ignored when CommentFunction is
-	// set.
+	// Comment is the text above the TEXT directive when CommentFunction is unset.
+	//
+	// An empty comment emits no comment line.
 	Comment string
 
-	// FrameSize is the TEXT frame size argument.
-	//
-	// Example: "$0" for NOSPLIT handlers, "$0-8" for functions with FP args. An entry in
-	// ArchFrameSize for the active architecture takes priority over this default.
+	// FrameSize is the TEXT frame size, such as "$0-8", unless ArchFrameSize overrides it.
 	FrameSize string
 
-	// Flags holds the TEXT directive flags such as "NOSPLIT", or empty to omit the flags
-	// field. An entry in ArchFlags for the active architecture takes priority over this
-	// default.
+	// Flags holds optional TEXT directive flags, overridden by ArchFlags for the active
+	// architecture.
 	Flags string
 
 	// ArchFlags optionally overrides Flags per architecture.
-	//
-	// When an entry exists for the architecture the assembler is currently generating for,
-	// it takes priority over the default Flags field. Used by handlers that need a different
-	// TEXT directive on different archs - for example, BL-bearing shims need NOSPLIT|NOFRAME
-	// on amd64 (CALL pushes RIP to the stack, so the runtime's Spadj-aware stack walker can
-	// recover the return PC without help) but require a real frame on arm64 (BL only sets
-	// LR, and Go's arm64 stack walker for NOFRAME functions assumes LR is in R30; there is
-	// no PCDATA channel that can describe a custom LR-save offset, so the assembler-emitted
-	// prologue must own the LR-save slot via a non-zero frame).
 	ArchFlags map[Architecture]string
 
-	// ArchFrameSize optionally overrides FrameSize per architecture. Same lookup and
-	// priority semantics as ArchFlags.
+	// ArchFrameSize optionally overrides FrameSize per architecture.
 	ArchFrameSize map[Architecture]string
 
 	// Architectures, when non-nil, restricts this handler to only the listed architectures.
@@ -75,35 +63,36 @@ type HandlerDefinition[A ArchitecturePort] struct {
 // FileGroup collects handler definitions that belong to a single .s output file,
 // producing one .s file per target architecture.
 type FileGroup[A ArchitecturePort] struct {
-	// BaseName is the file name stem without the architecture suffix (e.g.
-	// "vm_dispatch_arith" generates "vm_dispatch_arith_amd64.s" and
-	// "vm_dispatch_arith_arm64.s").
+	// BaseName is the output file name stem without the architecture suffix.
 	BaseName string
 
 	// OutputDir is the directory where generated files are written, relative to the project
 	// root.
 	OutputDir string
 
-	// BuildConstraint is the //go:build line content excluding the architecture suffix,
-	// which the generator appends automatically.
+	// BuildConstraint is the build expression to which the generator appends the
+	// architecture.
+	//
+	// An empty expression selects the architecture alone. OR expressions are parenthesised
+	// before the architecture is appended. Invalid expressions are rejected with
+	// ErrInvalidOption.
 	BuildConstraint string
 
-	// HeaderComment is an optional file-level comment placed after the #include directives.
-	// Ignored when HeaderCommentFunction is set.
+	// HeaderComment is optional text after the includes when HeaderCommentFunction is unset.
 	HeaderComment string
 
-	// HeaderCommentFunction generates the header comment for a specific architecture. When
-	// set, it overrides HeaderComment.
+	// HeaderCommentFunction overrides HeaderComment with text generated for each
+	// architecture.
 	HeaderCommentFunction func(arch Architecture) string
 
-	// Includes lists .h files to #include at the top of the generated file. A
-	// "_<architecture>" suffix before the extension, such as "offsets_amd64.h", is
+	// Includes lists .h files to #include at the top of the generated file.
+	//
+	// A "_<architecture>" suffix before the extension, such as "offsets_amd64.h", is
 	// rewritten to the architecture being generated.
 	Includes []string
 
-	// ArchBuildConstraint optionally overrides BuildConstraint per architecture.
-	//
-	// An entry replaces BuildConstraint while the architecture suffix is still appended.
+	// ArchBuildConstraint optionally overrides BuildConstraint before the architecture
+	// suffix is appended.
 	ArchBuildConstraint map[Architecture]string
 
 	// Handlers lists the handler definitions in output order.
@@ -111,16 +100,21 @@ type FileGroup[A ArchitecturePort] struct {
 
 	// Architectures, when non-nil, restricts the whole group to the listed architectures.
 	//
-	// When nil, the group produces one file per target architecture. A non-nil empty slice is
-	// rejected with ErrEmptyArchitectures.
+	// When nil, the group produces one file per target architecture. A non-nil empty slice
+	// is rejected with ErrEmptyArchitectures.
 	Architectures []Architecture
 }
 
 // HeaderFile describes a .h header file to generate.
+//
+// Exactly one of Emit and EmitWithError must be set.
 type HeaderFile struct {
-	// Emit generates the header file content. It receives the list of target architectures
-	// so it can produce architecture-specific content if needed.
+	// Emit generates the header content for the target architectures.
 	Emit func(archs []ArchitecturePort) string
+
+	// EmitWithError generates content and returns errors that generation wraps in
+	// ErrFileEmission.
+	EmitWithError func(archs []ArchitecturePort) (string, error)
 
 	// Name is the output file name (e.g. "dispatch_offsets.h").
 	Name string
@@ -129,17 +123,16 @@ type HeaderFile struct {
 	Dir string
 }
 
-// GoFile describes a generated Go source file alongside .s files.
+// GoFile describes a Go source file to generate alongside assembly files.
 //
-// Used to keep generated Go-side glue (e.g. ASM-call trampolines that delegate to the
-// matching tier-2 handler) in sync with the generated ASM that references those symbols,
-// eliminating the chicken-and-egg link error that occurs when the Go code is hand-written
-// and the .s file is regenerated against a different shim spec list.
+// Exactly one of Emit and EmitWithError must be set.
 type GoFile struct {
-	// Emit generates the file content. Receives the list of target architectures for
-	// symmetry with HeaderFile, even though most Go-side glue is architecture-independent
-	// (the underlying trampolines call the same Go handlers regardless of arch).
+	// Emit generates the file content for the target architectures.
 	Emit func(archs []ArchitecturePort) string
+
+	// EmitWithError generates content and returns errors that generation wraps in
+	// ErrFileEmission.
+	EmitWithError func(archs []ArchitecturePort) (string, error)
 
 	// Name is the output file name (e.g. "asm_call_trampolines_tier2_generated.go").
 	Name string
@@ -163,7 +156,7 @@ const (
 )
 
 var (
-	// knownArchitectures lists every architecture the core names, in the order include
-	// paths are rewritten for the target architecture.
+	// knownArchitectures lists every architecture the core names, in the order include paths
+	// are rewritten for the target architecture.
 	knownArchitectures = []Architecture{ArchitectureAMD64, ArchitectureARM64, ArchitectureWASM}
 )

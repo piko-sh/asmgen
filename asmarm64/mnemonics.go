@@ -16,8 +16,10 @@
 // oppression. We built this to empower people, not to enable those who would
 // strip others of their rights and dignity.
 
-// Package asmarm64 exports Plan 9 ARM64 assembly mnemonic and directive constants used by
-// asmgen consumers.
+// Package asmarm64 exports Plan 9 ARM64 mnemonic and directive constants.
+//
+// Instruction constants use the Operation prefix. Assembler directives use the Directive
+// prefix. The earlier Instruction names remain as deprecated aliases.
 package asmarm64
 
 const (
@@ -26,10 +28,15 @@ const (
 	// recognise by mnemonic.
 	DirectiveWord = "WORD"
 
-	// InstructionNoLocalPointers is the NO_LOCAL_POINTERS funcdata directive emitted at the
+	// DirectiveNoLocalPointers is the NO_LOCAL_POINTERS funcdata directive emitted at the
 	// top of FRAMEd handlers that store no Go pointers in their frame, so the stack scanner
 	// skips the frame.
-	InstructionNoLocalPointers = "NO_LOCAL_POINTERS"
+	DirectiveNoLocalPointers = "NO_LOCAL_POINTERS"
+
+	// InstructionNoLocalPointers is the NO_LOCAL_POINTERS funcdata directive.
+	//
+	// Deprecated: use DirectiveNoLocalPointers.
+	InstructionNoLocalPointers = DirectiveNoLocalPointers
 
 	// OperationAdd is the ADD mnemonic: integer addition.
 	OperationAdd = "ADD"
@@ -123,6 +130,17 @@ const (
 
 	// OperationFloatCompare64Bits is the FCMPD mnemonic.
 	OperationFloatCompare64Bits = "FCMPD"
+
+	// OperationFloatConvertDoubleToSingle is the FCVTDS mnemonic.
+	//
+	// FCVTDS Fn, Fd rounds the 64-bit float in Fn to a 32-bit float in Fd in the current
+	// rounding mode (round to nearest even under Go).
+	OperationFloatConvertDoubleToSingle = "FCVTDS"
+
+	// OperationFloatConvertSingleToDouble is the FCVTSD mnemonic.
+	//
+	// FCVTSD Fn, Fd widens the 32-bit float in Fn to a 64-bit float in Fd, which is exact.
+	OperationFloatConvertSingleToDouble = "FCVTSD"
 
 	// OperationFloatConvertToSignedInt64Bits is the FCVTZSD mnemonic: convert a 64-bit float
 	// to a signed integer with round-toward-zero.
@@ -241,6 +259,87 @@ const (
 	// OperationMultiply is the MUL mnemonic: integer multiplication.
 	OperationMultiply = "MUL"
 
+	// OperationSignedMultiplyHigh is the SMULH mnemonic.
+	OperationSignedMultiplyHigh = "SMULH"
+
+	// OperationUnsignedMultiplyHigh is the UMULH mnemonic.
+	OperationUnsignedMultiplyHigh = "UMULH"
+
+	// OperationMultiplyAdd is the MADD mnemonic.
+	//
+	// MADD Rm, Ra, Rn, Rd sets Rd = Ra + Rn*Rm.
+	OperationMultiplyAdd = "MADD"
+
+	// OperationMultiplySubtract is the MSUB mnemonic.
+	//
+	// MSUB Rm, Ra, Rn, Rd sets Rd = Ra - Rn*Rm.
+	OperationMultiplySubtract = "MSUB"
+
+	// OperationCountLeadingZeros is the CLZ mnemonic.
+	//
+	// CLZ Rn, Rd sets Rd to the number of leading zero bits in Rn, giving 64 for zero.
+	OperationCountLeadingZeros = "CLZ"
+
+	// OperationReverseBits is the RBIT mnemonic.
+	OperationReverseBits = "RBIT"
+
+	// OperationReverseBytes is the REV mnemonic.
+	OperationReverseBytes = "REV"
+
+	// OperationRotateRight is the ROR mnemonic.
+	//
+	// ROR Rm, Rn, Rd rotates Rn right by Rm mod 64. ROR $n, Rn, Rd uses a constant count.
+	OperationRotateRight = "ROR"
+
+	// OperationConditionalSelectIncrement is the CSINC mnemonic.
+	//
+	// CSINC cond, Rn, Rm, Rd sets Rd = Rn when cond holds and Rm + 1 otherwise.
+	OperationConditionalSelectIncrement = "CSINC"
+
+	// OperationConditionalSelectNegate is the CSNEG mnemonic.
+	//
+	// CSNEG cond, Rn, Rm, Rd sets Rd = Rn when cond holds and -Rm otherwise.
+	OperationConditionalSelectNegate = "CSNEG"
+
+	// OperationFloatMultiplyAddScalarDouble is the FMADDD mnemonic.
+	//
+	// FMADDD Fm, Fa, Fn, Fd sets Fd = Fa + Fn*Fm with one rounding.
+	OperationFloatMultiplyAddScalarDouble = "FMADDD"
+
+	// OperationFloatMultiplySubtractScalarDouble is the FMSUBD mnemonic.
+	//
+	// FMSUBD Fm, Fa, Fn, Fd sets Fd = Fa - Fn*Fm with one rounding.
+	OperationFloatMultiplySubtractScalarDouble = "FMSUBD"
+
+	// OperationFloatNegatedMultiplySubtractScalarDouble is the FNMSUBD mnemonic.
+	//
+	// FNMSUBD Fm, Fa, Fn, Fd sets Fd = Fn*Fm - Fa with one rounding.
+	OperationFloatNegatedMultiplySubtractScalarDouble = "FNMSUBD"
+
+	// OperationFloatMinimumScalarDouble is the FMIND mnemonic.
+	//
+	// FMIND Fm, Fn, Fd sets Fd to the smaller of Fn and Fm. A NaN operand gives NaN and -0
+	// orders below +0.
+	OperationFloatMinimumScalarDouble = "FMIND"
+
+	// OperationFloatMaximumScalarDouble is the FMAXD mnemonic.
+	//
+	// FMAXD Fm, Fn, Fd sets Fd to the larger of Fn and Fm. A NaN operand gives NaN and +0
+	// orders above -0.
+	OperationFloatMaximumScalarDouble = "FMAXD"
+
+	// OperationFloatMinimumNumberScalarDouble is the FMINNMD mnemonic.
+	//
+	// FMINNMD follows FMIND but returns the other operand when only one operand is a quiet
+	// NaN.
+	OperationFloatMinimumNumberScalarDouble = "FMINNMD"
+
+	// OperationFloatMaximumNumberScalarDouble is the FMAXNMD mnemonic.
+	//
+	// FMAXNMD follows FMAXD but returns the other operand when only one operand is a quiet
+	// NaN.
+	OperationFloatMaximumNumberScalarDouble = "FMAXNMD"
+
 	// OperationNegate is the NEG mnemonic: two's complement negate.
 	OperationNegate = "NEG"
 
@@ -257,14 +356,19 @@ const (
 	// integer to a 64-bit float.
 	OperationSignedIntConvertToFloat64Bits = "SCVTFD"
 
+	// OperationSignedIntConvertToFloat32Bits is the SCVTFS mnemonic.
+	//
+	// SCVTFS converts a signed 64-bit integer to float32 with a single rounding.
+	OperationSignedIntConvertToFloat32Bits = "SCVTFS"
+
 	// OperationStorePair is the STP mnemonic: store two registers to adjacent memory.
 	OperationStorePair = "STP"
 
 	// OperationSubtract is the SUB mnemonic: integer subtraction.
 	OperationSubtract = "SUB"
 
-	// OperationTestBitAndBranchIfNotZero is the TBNZ mnemonic: branch when the specified
-	// bit of the source register is set.
+	// OperationTestBitAndBranchIfNotZero is the TBNZ mnemonic: branch when the specified bit
+	// of the source register is set.
 	OperationTestBitAndBranchIfNotZero = "TBNZ"
 
 	// OperationTestBitAndBranchIfZero is the TBZ mnemonic: branch when the specified bit of
@@ -275,19 +379,316 @@ const (
 	// integer to a 64-bit float.
 	OperationUnsignedIntConvertToFloat64Bits = "UCVTFD"
 
+	// OperationUnsignedIntConvertToFloat32Bits is the UCVTFS mnemonic.
+	//
+	// UCVTFS converts an unsigned 64-bit integer to float32 with a single rounding.
+	OperationUnsignedIntConvertToFloat32Bits = "UCVTFS"
+
+	// OperationVectorAbsolute is the VABS mnemonic.
+	OperationVectorAbsolute = "VABS"
+
+	// OperationVectorAdd is the VADD mnemonic.
+	OperationVectorAdd = "VADD"
+
+	// OperationVectorAddAcross is the VADDV mnemonic.
+	OperationVectorAddAcross = "VADDV"
+
+	// OperationVectorAddPairwise is the VADDP mnemonic.
+	OperationVectorAddPairwise = "VADDP"
+
+	// OperationVectorBitClear is the VBIC mnemonic.
+	//
+	// VBIC Vm, Vn, Vd sets Vd = Vn &^ Vm.
+	OperationVectorBitClear = "VBIC"
+
+	// OperationVectorBitwiseAnd is the VAND mnemonic.
+	OperationVectorBitwiseAnd = "VAND"
+
+	// OperationVectorBitwiseInsertIfFalse is the VBIF mnemonic.
+	//
+	// VBIF Vm, Vn, Vd copies each bit of Vn into Vd where the bit of Vm is clear, leaving Vd
+	// unchanged where it is set.
+	OperationVectorBitwiseInsertIfFalse = "VBIF"
+
+	// OperationVectorBitwiseInsertIfTrue is the VBIT mnemonic.
+	//
+	// VBIT Vm, Vn, Vd copies each bit of Vn into Vd where the bit of Vm is set, leaving Vd
+	// unchanged where it is clear.
+	OperationVectorBitwiseInsertIfTrue = "VBIT"
+
+	// OperationVectorBitwiseNot is the VNOT mnemonic.
+	OperationVectorBitwiseNot = "VNOT"
+
+	// OperationVectorBitwiseOr is the VORR mnemonic.
+	OperationVectorBitwiseOr = "VORR"
+
+	// OperationVectorBitwiseSelect is the VBSL mnemonic.
+	//
+	// VBSL Vm, Vn, Vd uses Vd as the mask and sets Vd = (Vd & Vn) | (^Vd & Vm).
+	OperationVectorBitwiseSelect = "VBSL"
+
+	// OperationVectorCompareEqual is the VCMEQ mnemonic.
+	OperationVectorCompareEqual = "VCMEQ"
+
+	// OperationVectorCompareSignedGreater is the VCMGT mnemonic.
+	//
+	// VCMGT Vm, Vn, Vd sets each Vd lane to all ones where Vn > Vm (signed), else zero.
+	OperationVectorCompareSignedGreater = "VCMGT"
+
+	// OperationVectorCompareSignedGreaterOrEqual is the VCMGE mnemonic.
+	//
+	// VCMGE Vm, Vn, Vd sets each Vd lane to all ones where Vn >= Vm (signed), else zero.
+	OperationVectorCompareSignedGreaterOrEqual = "VCMGE"
+
+	// OperationVectorCompareUnsignedHigher is the VCMHI mnemonic.
+	//
+	// VCMHI Vm, Vn, Vd sets each Vd lane to all ones where Vn > Vm (unsigned), else zero.
+	OperationVectorCompareUnsignedHigher = "VCMHI"
+
+	// OperationVectorCompareUnsignedHigherOrSame is the VCMHS mnemonic.
+	//
+	// VCMHS Vm, Vn, Vd sets each Vd lane to all ones where Vn >= Vm (unsigned), else zero.
+	OperationVectorCompareUnsignedHigherOrSame = "VCMHS"
+
+	// OperationVectorDuplicate is the VDUP mnemonic.
+	OperationVectorDuplicate = "VDUP"
+
 	// OperationVectorExclusiveOr emits the ARM64 NEON VEOR mnemonic (vector bitwise
 	// exclusive-or).
 	OperationVectorExclusiveOr = "VEOR"
+
+	// OperationVectorExtract is the VEXT mnemonic.
+	//
+	// VEXT $k, Vm, Vn, Vd sets Vd to the 16 bytes starting at byte k of Vn followed by Vm,
+	// so Vd = Vn[k:] then Vm[:k].
+	OperationVectorExtract = "VEXT"
+
+	// OperationVectorExtractNarrow is the VXTN mnemonic.
+	OperationVectorExtractNarrow = "VXTN"
+
+	// OperationVectorExtractNarrowUpper is the VXTN2 mnemonic.
+	OperationVectorExtractNarrowUpper = "VXTN2"
+
+	// OperationVectorFloatAbsolute is the VFABS mnemonic.
+	OperationVectorFloatAbsolute = "VFABS"
+
+	// OperationVectorFloatAdd is the VFADD mnemonic.
+	OperationVectorFloatAdd = "VFADD"
+
+	// OperationVectorFloatAddPairwise is the VFADDP mnemonic.
+	OperationVectorFloatAddPairwise = "VFADDP"
+
+	// OperationVectorFloatCompareEqual is the VFCMEQ mnemonic.
+	OperationVectorFloatCompareEqual = "VFCMEQ"
+
+	// OperationVectorFloatCompareGreater is the VFCMGT mnemonic.
+	//
+	// VFCMGT Vm, Vn, Vd sets each Vd lane to all ones where Vn > Vm, else zero.
+	OperationVectorFloatCompareGreater = "VFCMGT"
+
+	// OperationVectorFloatCompareGreaterOrEqual is the VFCMGE mnemonic.
+	//
+	// VFCMGE Vm, Vn, Vd sets each Vd lane to all ones where Vn >= Vm, else zero.
+	OperationVectorFloatCompareGreaterOrEqual = "VFCMGE"
+
+	// OperationVectorFloatConvertLong is the VFCVTL mnemonic.
+	OperationVectorFloatConvertLong = "VFCVTL"
+
+	// OperationVectorFloatConvertLongUpper is the VFCVTL2 mnemonic.
+	OperationVectorFloatConvertLongUpper = "VFCVTL2"
+
+	// OperationVectorFloatConvertNarrow is the VFCVTN mnemonic.
+	OperationVectorFloatConvertNarrow = "VFCVTN"
+
+	// OperationVectorFloatConvertNarrowUpper is the VFCVTN2 mnemonic.
+	OperationVectorFloatConvertNarrowUpper = "VFCVTN2"
+
+	// OperationVectorFloatConvertToSignedTowardsZero is the VFCVTZS mnemonic.
+	OperationVectorFloatConvertToSignedTowardsZero = "VFCVTZS"
+
+	// OperationVectorFloatConvertToUnsignedTowardsZero is the VFCVTZU mnemonic.
+	OperationVectorFloatConvertToUnsignedTowardsZero = "VFCVTZU"
+
+	// OperationVectorFloatDivide is the VFDIV mnemonic.
+	//
+	// VFDIV Vm, Vn, Vd sets Vd = Vn / Vm.
+	OperationVectorFloatDivide = "VFDIV"
+
+	// OperationVectorFloatMaximum is the VFMAX mnemonic.
+	OperationVectorFloatMaximum = "VFMAX"
+
+	// OperationVectorFloatMinimum is the VFMIN mnemonic.
+	OperationVectorFloatMinimum = "VFMIN"
+
+	// OperationVectorFloatMultiply is the VFMUL mnemonic.
+	OperationVectorFloatMultiply = "VFMUL"
+
+	// OperationVectorFloatNegate is the VFNEG mnemonic.
+	OperationVectorFloatNegate = "VFNEG"
+
+	// OperationVectorFloatSquareRoot is the VFSQRT mnemonic.
+	OperationVectorFloatSquareRoot = "VFSQRT"
+
+	// OperationVectorFloatSubtract is the VFSUB mnemonic.
+	//
+	// VFSUB Vm, Vn, Vd sets Vd = Vn - Vm.
+	OperationVectorFloatSubtract = "VFSUB"
 
 	// OperationVectorFusedMultiplyAdd emits the ARM64 NEON VFMLA mnemonic (vector fused
 	// multiply-add).
 	OperationVectorFusedMultiplyAdd = "VFMLA"
 
+	// OperationVectorLoadPairs is the VLD2 mnemonic.
+	OperationVectorLoadPairs = "VLD2"
+
+	// OperationVectorLoadQuads is the VLD4 mnemonic.
+	OperationVectorLoadQuads = "VLD4"
+
 	// OperationVectorLoadSingle emits the ARM64 NEON VLD1 mnemonic (vector load 1-element
 	// structure).
 	OperationVectorLoadSingle = "VLD1"
 
+	// OperationVectorLoadTriples is the VLD3 mnemonic.
+	OperationVectorLoadTriples = "VLD3"
+
+	// OperationVectorMove is the VMOV mnemonic.
+	OperationVectorMove = "VMOV"
+
+	// OperationVectorMoveImmediate is the VMOVI mnemonic.
+	OperationVectorMoveImmediate = "VMOVI"
+
+	// OperationVectorMultiply is the VMUL mnemonic.
+	OperationVectorMultiply = "VMUL"
+
+	// OperationVectorNegate is the VNEG mnemonic.
+	OperationVectorNegate = "VNEG"
+
+	// OperationVectorPopulationCount is the VCNT mnemonic.
+	OperationVectorPopulationCount = "VCNT"
+
+	// OperationVectorShiftLeftImmediate is the VSHL mnemonic.
+	OperationVectorShiftLeftImmediate = "VSHL"
+
+	// OperationVectorSignedConvertToFloat is the VSCVTF mnemonic.
+	OperationVectorSignedConvertToFloat = "VSCVTF"
+
+	// OperationVectorSignedExtendLong is the VSXTL mnemonic.
+	OperationVectorSignedExtendLong = "VSXTL"
+
+	// OperationVectorSignedExtendLongUpper is the VSXTL2 mnemonic.
+	OperationVectorSignedExtendLongUpper = "VSXTL2"
+
+	// OperationVectorSignedMaximum is the VSMAX mnemonic.
+	OperationVectorSignedMaximum = "VSMAX"
+
+	// OperationVectorSignedMaximumAcross is the VSMAXV mnemonic.
+	OperationVectorSignedMaximumAcross = "VSMAXV"
+
+	// OperationVectorSignedMinimum is the VSMIN mnemonic.
+	OperationVectorSignedMinimum = "VSMIN"
+
+	// OperationVectorSignedMinimumAcross is the VSMINV mnemonic.
+	OperationVectorSignedMinimumAcross = "VSMINV"
+
+	// OperationVectorSignedSaturatingExtractNarrow is the VSQXTN mnemonic.
+	OperationVectorSignedSaturatingExtractNarrow = "VSQXTN"
+
+	// OperationVectorSignedSaturatingExtractNarrowUpper is the VSQXTN2 mnemonic.
+	OperationVectorSignedSaturatingExtractNarrowUpper = "VSQXTN2"
+
+	// OperationVectorSignedShiftLeftRegister is the VSSHL mnemonic.
+	//
+	// VSSHL Vm, Vn, Vd shifts each Vn lane left by the signed count in the matching Vm lane
+	// (a negative count shifts right).
+	OperationVectorSignedShiftLeftRegister = "VSSHL"
+
+	// OperationVectorSignedShiftRightImmediate is the VSSHR mnemonic.
+	OperationVectorSignedShiftRightImmediate = "VSSHR"
+
+	// OperationVectorSignedToUnsignedSaturatingExtractNarrow is the VSQXTUN mnemonic.
+	OperationVectorSignedToUnsignedSaturatingExtractNarrow = "VSQXTUN"
+
+	// OperationVectorSignedToUnsignedSaturatingExtractNarrowUpper is the VSQXTUN2 mnemonic.
+	OperationVectorSignedToUnsignedSaturatingExtractNarrowUpper = "VSQXTUN2"
+
+	// OperationVectorStorePairs is the VST2 mnemonic.
+	OperationVectorStorePairs = "VST2"
+
+	// OperationVectorStoreQuads is the VST4 mnemonic.
+	OperationVectorStoreQuads = "VST4"
+
 	// OperationVectorStoreSingle emits the ARM64 NEON VST1 mnemonic (vector store 1-element
 	// structure).
 	OperationVectorStoreSingle = "VST1"
+
+	// OperationVectorStoreTriples is the VST3 mnemonic.
+	OperationVectorStoreTriples = "VST3"
+
+	// OperationVectorSubtract is the VSUB mnemonic.
+	//
+	// VSUB Vm, Vn, Vd sets Vd = Vn - Vm.
+	OperationVectorSubtract = "VSUB"
+
+	// OperationVectorTableLookup is the VTBL mnemonic.
+	OperationVectorTableLookup = "VTBL"
+
+	// OperationVectorTableLookupExtension is the VTBX mnemonic.
+	OperationVectorTableLookupExtension = "VTBX"
+
+	// OperationVectorTransposeEven is the VTRN1 mnemonic.
+	OperationVectorTransposeEven = "VTRN1"
+
+	// OperationVectorTransposeOdd is the VTRN2 mnemonic.
+	OperationVectorTransposeOdd = "VTRN2"
+
+	// OperationVectorUnsignedAddLongAcross is the VUADDLV mnemonic.
+	OperationVectorUnsignedAddLongAcross = "VUADDLV"
+
+	// OperationVectorUnsignedConvertToFloat is the VUCVTF mnemonic.
+	OperationVectorUnsignedConvertToFloat = "VUCVTF"
+
+	// OperationVectorUnsignedExtendLong is the VUXTL mnemonic.
+	OperationVectorUnsignedExtendLong = "VUXTL"
+
+	// OperationVectorUnsignedExtendLongUpper is the VUXTL2 mnemonic.
+	OperationVectorUnsignedExtendLongUpper = "VUXTL2"
+
+	// OperationVectorUnsignedMaximum is the VUMAX mnemonic.
+	OperationVectorUnsignedMaximum = "VUMAX"
+
+	// OperationVectorUnsignedMaximumAcross is the VUMAXV mnemonic.
+	OperationVectorUnsignedMaximumAcross = "VUMAXV"
+
+	// OperationVectorUnsignedMinimum is the VUMIN mnemonic.
+	OperationVectorUnsignedMinimum = "VUMIN"
+
+	// OperationVectorUnsignedMinimumAcross is the VUMINV mnemonic.
+	OperationVectorUnsignedMinimumAcross = "VUMINV"
+
+	// OperationVectorUnsignedSaturatingExtractNarrow is the VUQXTN mnemonic.
+	OperationVectorUnsignedSaturatingExtractNarrow = "VUQXTN"
+
+	// OperationVectorUnsignedSaturatingExtractNarrowUpper is the VUQXTN2 mnemonic.
+	OperationVectorUnsignedSaturatingExtractNarrowUpper = "VUQXTN2"
+
+	// OperationVectorUnsignedShiftLeftRegister is the VUSHL mnemonic.
+	//
+	// VUSHL Vm, Vn, Vd shifts each Vn lane left by the signed count in the matching Vm lane
+	// (a negative count shifts right).
+	OperationVectorUnsignedShiftLeftRegister = "VUSHL"
+
+	// OperationVectorUnsignedShiftRightImmediate is the VUSHR mnemonic.
+	OperationVectorUnsignedShiftRightImmediate = "VUSHR"
+
+	// OperationVectorUnzipEven is the VUZP1 mnemonic.
+	OperationVectorUnzipEven = "VUZP1"
+
+	// OperationVectorUnzipOdd is the VUZP2 mnemonic.
+	OperationVectorUnzipOdd = "VUZP2"
+
+	// OperationVectorZipHigh is the VZIP2 mnemonic.
+	OperationVectorZipHigh = "VZIP2"
+
+	// OperationVectorZipLow is the VZIP1 mnemonic.
+	OperationVectorZipLow = "VZIP1"
 )

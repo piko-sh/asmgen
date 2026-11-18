@@ -21,6 +21,7 @@ package asmgen_arch_wasm
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -35,6 +36,10 @@ const (
 	// laneOperandCount is the number of operands a lane or V128Store instruction needs so
 	// that its lane or offset reaches the encoder.
 	laneOperandCount = 2
+
+	// framePointerSuffix ends an argument operand such as "a_base+0(FP)", whose offset the
+	// assembler rebases onto SP.
+	framePointerSuffix = "(FP)"
 )
 
 // openScope is a Block, Loop or If seen by the validator and not yet closed.
@@ -73,7 +78,8 @@ var (
 		asmwasm.Br:        (*validator).branchDepth,
 		asmwasm.BrIf:      (*validator).branchDepth,
 		"BrTable":         (*validator).unparseable,
-		asmwasm.V128Store: (*validator).twoOperands,
+		asmwasm.V128Store: (*validator).vectorStore,
+		asmwasm.V128Const: (*validator).constantHalves,
 		asmwasm.F32Const:  (*validator).floatLiteral,
 		asmwasm.F64Const:  (*validator).floatLiteral,
 	}
@@ -106,6 +112,18 @@ var (
 
 	// laneSuffixes are the mnemonic endings of instructions that take a lane index.
 	laneSuffixes = []string{"ExtractLane", "ExtractLaneS", "ExtractLaneU", "ReplaceLane"}
+
+	// memoryInstructions lists the scalar and V128Load memory instructions, each of which
+	// needs exactly one non-negative offset operand.
+	memoryInstructions = map[string]struct{}{
+		asmwasm.I32Load: {}, asmwasm.I64Load: {}, asmwasm.F32Load: {}, asmwasm.F64Load: {},
+		asmwasm.I32Load8S: {}, asmwasm.I32Load8U: {}, asmwasm.I32Load16S: {}, asmwasm.I32Load16U: {},
+		asmwasm.I64Load8S: {}, asmwasm.I64Load8U: {}, asmwasm.I64Load16S: {}, asmwasm.I64Load16U: {},
+		asmwasm.I64Load32S: {}, asmwasm.I64Load32U: {}, asmwasm.V128Load: {},
+		asmwasm.I32Store: {}, asmwasm.I64Store: {}, asmwasm.F32Store: {}, asmwasm.F64Store: {},
+		asmwasm.I32Store8: {}, asmwasm.I32Store16: {}, asmwasm.I64Store8: {}, asmwasm.I64Store16: {},
+		asmwasm.I64Store32: {},
+	}
 )
 
 // openScope records a Block, Loop or If.
@@ -185,6 +203,48 @@ func (v *validator) unparseable(line int, mnemonic string, _ []string) {
 	v.report(line, "%s cannot be written in a .s file (the assembler panics); use Body.BrTable", mnemonic)
 }
 
+// memoryOffset checks that a load or store has one offset the encoder can write.
+//
+// The offset must be a non-negative 32-bit immediate, a register-relative operand with a
+// non-negative offset, or an argument slot.
+//
+// Takes line (int) which is the line of the instruction.
+// Takes mnemonic (string) which is the load or store.
+// Takes operands ([]string) which are the instruction operands.
+func (v *validator) memoryOffset(line int, mnemonic string, operands []string) {
+	if len(operands) != 1 {
+		v.report(line, "%s needs exactly one offset operand, such as $0 (the assembler panics without one)", mnemonic)
+		return
+	}
+	operand := operands[0]
+	if strings.HasSuffix(operand, framePointerSuffix) {
+		return
+	}
+	if text, isImmediate := strings.CutPrefix(operand, immediatePrefix); isImmediate {
+		offset, err := strconv.ParseInt(text, 0, 64)
+		if err != nil || offset < 0 || offset > math.MaxUint32 {
+			v.report(line, "%s offset %s is not an integer from 0 to %d", mnemonic, operand, uint64(math.MaxUint32))
+		}
+		return
+	}
+	if strings.HasPrefix(operand, "-") {
+		v.report(line, "%s offset %s is negative (the encoder panics)", mnemonic, operand)
+	}
+}
+
+// vectorStore checks that a V128Store carries its offset as a valid second operand.
+//
+// Takes line (int) which is the line of the instruction.
+// Takes mnemonic (string) which is V128Store.
+// Takes operands ([]string) which are the instruction operands.
+func (v *validator) vectorStore(line int, mnemonic string, operands []string) {
+	if len(operands) != laneOperandCount {
+		v.twoOperands(line, mnemonic, operands)
+		return
+	}
+	v.memoryOffset(line, mnemonic, operands[1:])
+}
+
 // twoOperands checks that a lane or V128Store instruction carries its immediate in the
 // second operand, where the encoder reads it.
 //
@@ -194,6 +254,17 @@ func (v *validator) unparseable(line int, mnemonic string, _ []string) {
 func (v *validator) twoOperands(line int, mnemonic string, operands []string) {
 	if len(operands) != laneOperandCount {
 		v.report(line, "%s needs two operands ($0, $immediate): with one the encoder silently uses 0", mnemonic)
+	}
+}
+
+// constantHalves checks that a V128Const carries both 64-bit halves, low then high.
+//
+// Takes line (int) which is the line of the instruction.
+// Takes mnemonic (string) which is V128Const.
+// Takes operands ([]string) which hold the halves.
+func (v *validator) constantHalves(line int, mnemonic string, operands []string) {
+	if len(operands) != laneOperandCount {
+		v.report(line, "%s needs two operands ($low, $high): the encoder reads the high half from the second", mnemonic)
 	}
 }
 
@@ -207,7 +278,7 @@ func (v *validator) floatLiteral(line int, mnemonic string, operands []string) {
 		v.report(line, "%s takes exactly one operand", mnemonic)
 		return
 	}
-	if _, err := strconv.ParseInt(strings.TrimPrefix(operands[0], immediatePrefix), 10, 64); err == nil {
+	if _, err := strconv.ParseInt(strings.TrimPrefix(operands[0], immediatePrefix), 0, 64); err == nil {
 		v.report(line, "%s %s is an integer literal (the assembler panics); write $(%s.0)",
 			mnemonic, operands[0], strings.TrimPrefix(operands[0], immediatePrefix))
 	}
@@ -224,6 +295,10 @@ func (v *validator) check(line int, text string) {
 	}
 	if instruction, found := instructionChecks[mnemonic]; found {
 		instruction(v, line, mnemonic, operands)
+		return
+	}
+	if _, found := memoryInstructions[mnemonic]; found {
+		v.memoryOffset(line, mnemonic, operands)
 		return
 	}
 	if replacement, found := misencodedInstructions[mnemonic]; found {

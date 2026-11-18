@@ -36,6 +36,9 @@ const (
 
 	// abi0ByteSize is the size of a bool, byte or int8 slot.
 	abi0ByteSize = 1
+
+	// abi0Word16Size is the size of a 16-bit integer slot.
+	abi0Word16Size = 2
 )
 
 // ParameterKind identifies the Go type class of an ABI0 argument or result.
@@ -48,7 +51,9 @@ const (
 	// ParameterWord32 is a 32-bit signed or unsigned integer.
 	ParameterWord32
 
-	// ParameterByte is a bool, byte or int8.
+	// ParameterByte is a bool, byte or uint8 slot that wasm loads zero-extend.
+	//
+	// Use ParameterInt8 for int8 values that need sign extension.
 	ParameterByte
 
 	// ParameterFloat64 is a float64.
@@ -62,6 +67,15 @@ const (
 
 	// ParameterString is a string, laid out as the _base and _len words.
 	ParameterString
+
+	// ParameterInt8 is an int8, which wasm loads sign-extend.
+	ParameterInt8
+
+	// ParameterWord16 is a uint16, which wasm loads zero-extend.
+	ParameterWord16
+
+	// ParameterInt16 is an int16, which wasm loads sign-extend.
+	ParameterInt16
 )
 
 // Parameter names one Go argument or result and its type class.
@@ -107,8 +121,8 @@ func (s Slot) Operand() string {
 // NewSignature lays out the ABI0 frame for a function's arguments and results.
 //
 // Takes arguments ([]Parameter) which are the Go arguments in declaration order.
-// Takes results ([]Parameter) which are the Go results in declaration order. Name a single
-// unnamed result "ret" to match go vet.
+// Takes results ([]Parameter) which are the Go results in declaration order. Name a
+// single unnamed result "ret" to match go vet.
 //
 // Returns Signature which holds the computed layout.
 // Returns error which wraps ErrInvalidParameter when a parameter has an empty name, an
@@ -122,7 +136,9 @@ func NewSignature(arguments []Parameter, results []Parameter) (Signature, error)
 			return Signature{}, err
 		}
 	}
-	offset = alignUp(offset, abi0WordSize)
+	if len(results) > 0 {
+		offset = alignUp(offset, abi0WordSize)
+	}
 	for _, parameter := range results {
 		if slots, offset, err = appendParameterSlots(slots, parameter, offset); err != nil {
 			return Signature{}, err
@@ -204,7 +220,8 @@ func appendParameterSlots(slots []Slot, parameter Parameter, offset int) ([]Slot
 // Takes parameter (Parameter) which is the parameter to expand.
 //
 // Returns []Slot which holds the slots with zero offsets.
-// Returns error which wraps ErrInvalidParameter when the name is empty or the kind unknown.
+// Returns error which wraps ErrInvalidParameter when the name is empty or the kind
+// unknown.
 func parameterSlots(parameter Parameter) ([]Slot, error) {
 	if parameter.Name == "" {
 		return nil, fmt.Errorf("%w: parameter name is empty", ErrInvalidParameter)
@@ -238,8 +255,10 @@ func scalarSize(kind ParameterKind) (int, bool) {
 		return abi0Word32Size, true
 	case ParameterFloat32:
 		return abi0Float32Size, true
-	case ParameterByte:
+	case ParameterByte, ParameterInt8:
 		return abi0ByteSize, true
+	case ParameterWord16, ParameterInt16:
+		return abi0Word16Size, true
 	case ParameterWord, ParameterFloat64:
 		return abi0WordSize, true
 	case ParameterSlice, ParameterString:

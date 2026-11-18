@@ -102,7 +102,8 @@ func TestDiskFileSystemEnforcesTheReadLimit(t *testing.T) {
 
 	short := newMockFileSystem(t, &shortReadSandbox{MockSandbox: safedisk.NewMockSandbox("/root", safedisk.ModeReadWrite)})
 	_, err = short.ReadFile("cut.s")
-	require.ErrorIs(t, err, ErrExistingFileTooLarge, "a read shorter than the reported size must not pass silently")
+	require.ErrorIs(t, err, ErrExistingFileChanged, "a read shorter than the reported size must not pass silently")
+	assert.NotErrorIs(t, err, ErrExistingFileTooLarge)
 }
 
 func TestDiskFileSystemOptionsAndConstruction(t *testing.T) {

@@ -79,10 +79,25 @@ func (*AMD64Arch) Return(e *asmgen.Emitter) { e.Instruction("RET") }
 // BranchOnCondition emits a conditional branch (J<condition>) to the given label.
 //
 // Takes e (*asmgen.Emitter) which is the output buffer.
-// Takes condition (string) which is the branch condition code.
+// Takes condition (string) which is the branch condition suffix, such as "EQ". An unknown
+// condition is recorded with e.Fail and emits nothing.
 // Takes label (string) which is the target label.
-func (*AMD64Arch) BranchOnCondition(e *asmgen.Emitter, condition string, label string) {
-	e.Columned(mnemonicColumnWidth, "J"+condition, label)
+func (a *AMD64Arch) BranchOnCondition(e *asmgen.Emitter, condition string, label string) {
+	a.BranchIf(e, Condition(condition), label)
+}
+
+// BranchIf emits a conditional branch (J<condition>) to the given label.
+//
+// Takes e (*asmgen.Emitter) which is the output buffer.
+// Takes condition (Condition) which is the branch condition. An unknown condition is
+// recorded with e.Fail and emits nothing.
+// Takes label (string) which is the target label.
+func (*AMD64Arch) BranchIf(e *asmgen.Emitter, condition Condition, label string) {
+	if !condition.Valid() {
+		e.Fail("unknown amd64 branch condition %q", string(condition))
+		return
+	}
+	e.Columned(mnemonicColumnWidth, "J"+string(condition), label)
 }
 
 // UnconditionalBranch emits a JMP instruction to the given label.
@@ -97,14 +112,30 @@ func (*AMD64Arch) UnconditionalBranch(e *asmgen.Emitter, label string) {
 //
 // Takes e (*asmgen.Emitter) which is the output buffer.
 // Takes register (string) which is the register to test.
-// Takes condition (string) which is "ZERO" or "NONZERO".
+// Takes condition (string) which is "ZERO" or "NONZERO". An unknown condition is recorded
+// with e.Fail and emits nothing.
 // Takes label (string) which is the target label.
-func (*AMD64Arch) TestAndBranch(e *asmgen.Emitter, register, condition, label string) {
-	e.Columned(mnemonicColumnWidth, "TESTQ", register+", "+register)
-	switch condition {
-	case "ZERO":
-		e.Columned(mnemonicColumnWidth, "JZ", label)
-	case "NONZERO":
-		e.Columned(mnemonicColumnWidth, "JNZ", label)
+func (a *AMD64Arch) TestAndBranch(e *asmgen.Emitter, register, condition, label string) {
+	a.TestAndBranchIf(e, register, asmgen.TestCondition(condition), label)
+}
+
+// TestAndBranchIf emits a TESTQ followed by a conditional branch that jumps to label when
+// register meets condition.
+//
+// Takes e (*asmgen.Emitter) which is the output buffer.
+// Takes register (string) which is the register to test.
+// Takes condition (asmgen.TestCondition) which selects the zero or non-zero outcome. An
+// unknown condition is recorded with e.Fail and emits nothing.
+// Takes label (string) which is the target label.
+func (*AMD64Arch) TestAndBranchIf(e *asmgen.Emitter, register string, condition asmgen.TestCondition, label string) {
+	if !condition.Valid() {
+		e.Fail("unknown amd64 test condition %q", string(condition))
+		return
 	}
+	e.Columned(mnemonicColumnWidth, "TESTQ", register+", "+register)
+	if condition == asmgen.TestZero {
+		e.Columned(mnemonicColumnWidth, "JZ", label)
+		return
+	}
+	e.Columned(mnemonicColumnWidth, "JNZ", label)
 }

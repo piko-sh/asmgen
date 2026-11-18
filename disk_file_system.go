@@ -130,8 +130,9 @@ func (d *DiskFileSystem) WriteFile(path string, data []byte) error {
 // Takes path (string) which is the file path, relative to the project root.
 //
 // Returns []byte which is the file content.
-// Returns error which wraps fs.ErrNotExist when the file does not exist, or
-// ErrExistingFileTooLarge when it exceeds the read limit.
+// Returns error which wraps fs.ErrNotExist when the file does not exist,
+// ErrExistingFileTooLarge when it exceeds the read limit, or ErrExistingFileChanged when
+// it shrinks while being read.
 func (d *DiskFileSystem) ReadFile(path string) ([]byte, error) {
 	if err := validateRelativePath(path); err != nil {
 		return nil, err
@@ -144,7 +145,7 @@ func (d *DiskFileSystem) ReadFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("reading %q: %w", path, err)
 	}
 	if int64(len(data)) < size {
-		return nil, fmt.Errorf("%w: %q read %d of %d bytes", ErrExistingFileTooLarge, path, len(data), size)
+		return nil, fmt.Errorf("%w: %q read %d of %d bytes", ErrExistingFileChanged, path, len(data), size)
 	}
 	return data, nil
 }
@@ -193,8 +194,8 @@ func newDiskConfig(options []DiskOption) (diskConfig, error) {
 //
 // Takes path (string) which is the path to check.
 //
-// Returns error which wraps ErrInvalidPath when the path is empty, absolute or escapes the
-// root.
+// Returns error which wraps ErrInvalidPath when the path is empty, absolute or escapes
+// the root.
 func validateRelativePath(path string) error {
 	if path == "" || !filepath.IsLocal(path) {
 		return fmt.Errorf("%w: %q must be a relative path inside the project root", ErrInvalidPath, path)

@@ -51,7 +51,7 @@ type Emitter struct {
 //
 // Returns *Emitter ready for use.
 func NewEmitter() *Emitter {
-	return &Emitter{}
+	return &Emitter{failures: nil, buffer: bytes.Buffer{}}
 }
 
 // Instruction emits a tab-indented instruction line.
@@ -87,10 +87,16 @@ func (e *Emitter) Columned(width int, mnemonic string, operands string) {
 // DataTable emits a read-only table of 64-bit words as DATA directives followed by its
 // GLOBL directive.
 //
-// Takes symbol (string) which names the table, with a "<>" suffix for a file-local symbol.
+// Takes symbol (string) which names the table, with a "<>" suffix for a file-local
+// symbol.
 // Takes flags (string) which is the GLOBL flags, such as "RODATA|NOPTR".
-// Takes values ([]uint64) which are the table words in order.
+// Takes values ([]uint64) which are the table words in order. An empty table is recorded
+// with Fail and emits nothing.
 func (e *Emitter) DataTable(symbol string, flags string, values []uint64) {
+	if len(values) == 0 {
+		e.Fail("data table %s has no values", symbol)
+		return
+	}
 	for index, value := range values {
 		offset := strconv.Itoa(index * dataWordSize)
 		e.Line("DATA " + symbol + "+" + offset + "(SB)/8, $0x" + strconv.FormatUint(value, 16))

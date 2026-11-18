@@ -203,6 +203,7 @@ func TestDataTableEmitsWordsAndGlobl(t *testing.T) {
 		symbol   string
 		flags    string
 		expected string
+		wantErr  string
 		values   []uint64
 	}{
 		{
@@ -215,11 +216,12 @@ func TestDataTableEmitsWordsAndGlobl(t *testing.T) {
 				"GLOBL mask<>(SB), RODATA|NOPTR, $16\n",
 		},
 		{
-			name:     "empty table still declares the symbol",
+			name:     "empty table is a failure that emits nothing",
 			symbol:   "empty<>",
 			flags:    "RODATA",
 			values:   nil,
-			expected: "GLOBL empty<>(SB), RODATA, $0\n",
+			expected: "",
+			wantErr:  "data table empty<> has no values",
 		},
 	}
 	for _, testCase := range testCases {
@@ -228,6 +230,12 @@ func TestDataTableEmitsWordsAndGlobl(t *testing.T) {
 			emitter := NewEmitter()
 			emitter.DataTable(testCase.symbol, testCase.flags, testCase.values)
 			assert.Equal(t, testCase.expected, emitter.String())
+			if testCase.wantErr == "" {
+				require.NoError(t, emitter.Err())
+				return
+			}
+			require.ErrorIs(t, emitter.Err(), ErrHandlerEmission)
+			assert.ErrorContains(t, emitter.Err(), testCase.wantErr)
 		})
 	}
 }

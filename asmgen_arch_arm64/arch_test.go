@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"piko.sh/asmgen"
 )
@@ -84,6 +85,8 @@ func TestBranchOnCondition(t *testing.T) {
 		{name: "NE", condition: "NE", expected: "\tBNE  done\n"},
 		{name: "GE", condition: "GE", expected: "\tBGE  done\n"},
 		{name: "GT", condition: "GT", expected: "\tBGT  done\n"},
+		{name: "unsigned lower", condition: "LO", expected: "\tBLO  done\n"},
+		{name: "overflow", condition: "VS", expected: "\tBVS  done\n"},
 	}
 
 	for _, tt := range tests {
@@ -116,17 +119,12 @@ func TestTestAndBranch(t *testing.T) {
 		name      string
 		condition string
 		expected  string
+		wantErr   bool
 	}{
-		{
-			name:      "ZERO",
-			condition: "ZERO",
-			expected:  "\tCBZ  R3, skip\n",
-		},
-		{
-			name:      "NONZERO",
-			condition: "NONZERO",
-			expected:  "\tCBNZ R3, skip\n",
-		},
+		{name: "ZERO", condition: "ZERO", expected: "\tCBZ  R3, skip\n"},
+		{name: "NONZERO", condition: "NONZERO", expected: "\tCBNZ R3, skip\n"},
+		{name: "unknown condition fails and emits nothing", condition: "zero", expected: "", wantErr: true},
+		{name: "empty condition fails and emits nothing", condition: "", expected: "", wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -138,6 +136,45 @@ func TestTestAndBranch(t *testing.T) {
 			arch.TestAndBranch(e, "R3", tt.condition, "skip")
 
 			assert.Equal(t, tt.expected, e.String())
+			if tt.wantErr {
+				require.ErrorIs(t, e.Err(), asmgen.ErrHandlerEmission)
+				return
+			}
+			require.NoError(t, e.Err())
+			typed := asmgen.NewEmitter()
+			arch.TestAndBranchIf(typed, "R3", asmgen.TestCondition(tt.condition), "skip")
+			assert.Equal(t, tt.expected, typed.String())
+		})
+	}
+}
+
+func TestBranchIfRejectsUnknownConditions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		condition Condition
+		expected  string
+		wantErr   bool
+	}{
+		{name: "typed constant", condition: ConditionUnsignedGreater, expected: "\tBHI"},
+		{name: "unknown", condition: "XX", wantErr: true},
+		{name: "lower case", condition: "eq", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := asmgen.NewEmitter()
+			New().BranchIf(e, tt.condition, "done")
+			if tt.wantErr {
+				assert.Empty(t, e.String())
+				require.ErrorIs(t, e.Err(), asmgen.ErrHandlerEmission)
+				assert.ErrorContains(t, e.Err(), string(tt.condition))
+				return
+			}
+			require.NoError(t, e.Err())
+			assert.Contains(t, e.String(), tt.expected)
 		})
 	}
 }

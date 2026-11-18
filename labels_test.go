@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLabelsAreUniqueWithinTheAllocator(t *testing.T) {
@@ -46,6 +47,41 @@ func TestLabelsAreUniqueWithinTheAllocator(t *testing.T) {
 				names = append(names, labels.New(stem))
 			}
 			assert.Equal(t, testCase.expected, names)
+		})
+	}
+}
+
+func TestLabelsRecordInvalidPrefixesAndStems(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		prefix  string
+		stems   []string
+		wantErr []string
+	}{
+		{name: "valid prefix and stems", prefix: "dot_f64", stems: []string{"loop", "tail2", "é"}, wantErr: nil},
+		{name: "empty stem", prefix: "dot", stems: []string{""}, wantErr: []string{`stem ""`}},
+		{name: "stem with whitespace", prefix: "dot", stems: []string{"a b"}, wantErr: []string{`stem "a b"`}},
+		{name: "stem with punctuation", prefix: "dot", stems: []string{"a:b"}, wantErr: []string{`stem "a:b"`}},
+		{name: "empty prefix", prefix: "", stems: []string{"loop"}, wantErr: []string{`prefix ""`}},
+		{name: "every problem is kept", prefix: "x y", stems: []string{"", "ok"}, wantErr: []string{`prefix "x y"`, `stem ""`}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			labels := NewLabels(testCase.prefix)
+			for _, stem := range testCase.stems {
+				assert.NotEmpty(t, labels.New(stem))
+			}
+			if testCase.wantErr == nil {
+				require.NoError(t, labels.Err())
+				return
+			}
+			require.ErrorIs(t, labels.Err(), ErrInvalidLabel)
+			for _, want := range testCase.wantErr {
+				assert.ErrorContains(t, labels.Err(), want)
+			}
 		})
 	}
 }

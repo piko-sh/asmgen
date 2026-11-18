@@ -23,12 +23,12 @@ import (
 )
 
 var (
-	// ErrInvalidPath is returned when an output directory or file path is empty, absolute
-	// or escapes the project root.
+	// ErrInvalidPath is returned when an output directory or file path is empty, absolute or
+	// escapes the project root.
 	ErrInvalidPath = errors.New("asmgen: invalid path")
 
-	// ErrInvalidName is returned when a file base name, handler name or generated file
-	// name is empty or contains a path separator.
+	// ErrInvalidName is returned when a file base name, handler name or generated file name
+	// is empty or contains a path separator.
 	ErrInvalidName = errors.New("asmgen: invalid name")
 
 	// ErrMissingEmit is returned when a handler, header file or Go file has no Emit
@@ -50,8 +50,13 @@ var (
 	// asmgen does not know, or when a target architecture is listed twice.
 	ErrUnknownArchitecture = errors.New("asmgen: unknown or duplicate architecture")
 
-	// ErrHandlerEmission wraps every failure recorded with Emitter.Fail.
+	// ErrHandlerEmission wraps every failure recorded with Emitter.Fail, and a panic
+	// recovered from a handler's Emit, CommentFunction or a group's HeaderCommentFunction.
 	ErrHandlerEmission = errors.New("asmgen: handler emission failed")
+
+	// ErrFileEmission wraps every failure a header or Go file's emit function reports,
+	// including a recovered panic.
+	ErrFileEmission = errors.New("asmgen: file emission failed")
 
 	// ErrHandlerValidation wraps every problem an architecture adapter reports while
 	// validating an emitted handler body.
@@ -71,6 +76,15 @@ var (
 	// than the configured read limit.
 	ErrExistingFileTooLarge = errors.New("asmgen: existing file exceeds read limit")
 
-	// ErrInvalidOption is returned when a configuration option has an invalid value.
+	// ErrExistingFileChanged is returned when an on-disk file being validated shrinks while
+	// it is read, so the bytes read are not the whole file.
+	ErrExistingFileChanged = errors.New("asmgen: existing file changed while being read")
+
+	// ErrInvalidLabel is recorded by Labels when a prefix or stem cannot form an assembly
+	// label.
+	ErrInvalidLabel = errors.New("asmgen: invalid label")
+
+	// ErrInvalidOption is returned when a configuration option has an invalid value, or when
+	// a build constraint does not parse.
 	ErrInvalidOption = errors.New("asmgen: invalid option")
 )

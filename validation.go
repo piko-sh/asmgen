@@ -77,10 +77,12 @@ func validateGeneration[A ArchitecturePort](
 		problems = append(problems, validateGroup(index, group, targets, outputs)...)
 	}
 	for _, header := range headers {
-		problems = append(problems, validateGeneratedFile("header", header.Dir, header.Name, header.Emit == nil, outputs)...)
+		emitters := countEmitters(header.Emit != nil, header.EmitWithError != nil)
+		problems = append(problems, validateGeneratedFile("header", header.Dir, header.Name, emitters, outputs)...)
 	}
 	for _, goFile := range goFiles {
-		problems = append(problems, validateGeneratedFile("Go file", goFile.Dir, goFile.Name, goFile.Emit == nil, outputs)...)
+		emitters := countEmitters(goFile.Emit != nil, goFile.EmitWithError != nil)
+		problems = append(problems, validateGeneratedFile("Go file", goFile.Dir, goFile.Name, emitters, outputs)...)
 	}
 	return errors.Join(problems...)
 }
@@ -154,6 +156,7 @@ func validateGroup[A ArchitecturePort](index int, group FileGroup[A], targets []
 	}
 	problems = append(problems, validateRestriction(owner, group.Architectures)...)
 	problems = append(problems, validateOverrideKeys(owner+" ArchBuildConstraint", group.ArchBuildConstraint)...)
+	problems = append(problems, validateConstraints(owner, group.BuildConstraint, group.ArchBuildConstraint)...)
 	for _, handler := range group.Handlers {
 		problems = append(problems, validateHandler(owner, handler)...)
 	}
@@ -255,16 +258,38 @@ func validateOverrideKeys(owner string, overrides map[Architecture]string) []err
 	return problems
 }
 
+// validateConstraints checks that a group's build constraint and every per-architecture
+// override parse as build constraint expressions.
+//
+// Takes owner (string) which describes the group for error messages.
+// Takes constraintText (string) which is the group's BuildConstraint.
+// Takes overrides (map[Architecture]string) which is the group's ArchBuildConstraint.
+//
+// Returns []error which lists one problem per constraint that does not parse, with the
+// overrides in sorted order.
+func validateConstraints(owner string, constraintText string, overrides map[Architecture]string) []error {
+	var problems []error
+	if err := validateConstraint(constraintText); err != nil {
+		problems = append(problems, fmt.Errorf("%s: %w", owner, err))
+	}
+	for _, architecture := range slices.Sorted(maps.Keys(overrides)) {
+		if err := validateConstraint(overrides[architecture]); err != nil {
+			problems = append(problems, fmt.Errorf("%s ArchBuildConstraint[%s]: %w", owner, architecture, err))
+		}
+	}
+	return problems
+}
+
 // validateGeneratedFile checks a header or Go file definition and claims its output path.
 //
 // Takes kind (string) which names the definition kind for error messages.
 // Takes directory (string) which is the output directory.
 // Takes name (string) which is the output file name.
-// Takes missingEmit (bool) which is true when the definition has no Emit function.
+// Takes emitters (int) which is how many of Emit and EmitWithError are set.
 // Takes outputs (outputRegistry) which records the output paths claimed so far.
 //
 // Returns []error which lists the problems found.
-func validateGeneratedFile(kind string, directory string, name string, missingEmit bool, outputs outputRegistry) []error {
+func validateGeneratedFile(kind string, directory string, name string, emitters int, outputs outputRegistry) []error {
 	owner := fmt.Sprintf("%s %q", kind, name)
 	var problems []error
 	if err := validateName(name); err != nil {
@@ -273,8 +298,11 @@ func validateGeneratedFile(kind string, directory string, name string, missingEm
 	if err := validateDirectory(directory); err != nil {
 		problems = append(problems, fmt.Errorf("%s: directory: %w", owner, err))
 	}
-	if missingEmit {
+	switch {
+	case emitters == 0:
 		problems = append(problems, fmt.Errorf("%s: %w", owner, ErrMissingEmit))
+	case emitters > 1:
+		problems = append(problems, fmt.Errorf("%s: %w: set Emit or EmitWithError, not both", owner, ErrInvalidOption))
 	}
 	if len(problems) == 0 {
 		if err := outputs.claim(filepath.Join(directory, name), owner); err != nil {
@@ -284,8 +312,8 @@ func validateGeneratedFile(kind string, directory string, name string, missingEm
 	return problems
 }
 
-// validateName checks that a file name or stem is non-empty, contains no separator and
-// is not "." or "..".
+// validateName checks that a file name or stem is non-empty, contains no separator and is
+// not "." or "..".
 //
 // Takes name (string) which is the name to check.
 //
@@ -309,4 +337,32 @@ func validateDirectory(directory string) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %q must be relative and inside the project root", ErrInvalidPath, directory)
+}
+
+// validateConstraint checks that a build constraint expression, when not blank, parses.
+//
+// Takes constraintText (string) which is the expression without the //go:build prefix.
+//
+// Returns error which wraps ErrInvalidOption when the expression does not parse.
+func validateConstraint(constraintText string) error {
+	if strings.TrimSpace(constraintText) == "" {
+		return nil
+	}
+	_, err := parseBuildConstraint(constraintText)
+	return err
+}
+
+// countEmitters counts how many emit functions a header or Go file definition sets.
+//
+// Takes set (...bool) which reports, for each emit function, whether it is set.
+//
+// Returns int which is the number set.
+func countEmitters(set ...bool) int {
+	count := 0
+	for _, isSet := range set {
+		if isSet {
+			count++
+		}
+	}
+	return count
 }

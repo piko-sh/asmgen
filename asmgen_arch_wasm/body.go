@@ -183,8 +183,9 @@ func (b *Body) Return() {
 
 // LoadArgument pushes an ABI0 argument slot onto the wasm stack.
 //
-// Word slots push an i64, Word32 and Byte slots an i32 (bytes zero-extended), and float
-// slots an f32 or f64.
+// Word slots push an i64. Word32, Word16, Int16, Byte and Int8 slots push an i32. Byte
+// and Word16 loads zero-extend, while Int8 and Int16 loads sign-extend. Float slots push
+// an f32 or f64.
 //
 // Takes signature (asmgen.Signature) which is the function's frame layout.
 // Takes name (string) which is the slot name, such as "a_base".
@@ -289,6 +290,12 @@ func loadMnemonic(kind asmgen.ParameterKind) string {
 		return asmwasm.I32Load
 	case asmgen.ParameterByte:
 		return asmwasm.I32Load8U
+	case asmgen.ParameterInt8:
+		return asmwasm.I32Load8S
+	case asmgen.ParameterWord16:
+		return asmwasm.I32Load16U
+	case asmgen.ParameterInt16:
+		return asmwasm.I32Load16S
 	case asmgen.ParameterFloat64:
 		return asmwasm.F64Load
 	case asmgen.ParameterFloat32:
@@ -308,8 +315,10 @@ func storeMnemonic(kind asmgen.ParameterKind) string {
 	switch kind {
 	case asmgen.ParameterWord32:
 		return asmwasm.I32Store
-	case asmgen.ParameterByte:
+	case asmgen.ParameterByte, asmgen.ParameterInt8:
 		return asmwasm.I32Store8
+	case asmgen.ParameterWord16, asmgen.ParameterInt16:
+		return asmwasm.I32Store16
 	case asmgen.ParameterFloat64:
 		return asmwasm.F64Store
 	case asmgen.ParameterFloat32:

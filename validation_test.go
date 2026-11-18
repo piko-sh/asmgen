@@ -95,6 +95,21 @@ func TestValidateGenerationRejectsMalformedInputs(t *testing.T) {
 			wantIs:  ErrDuplicateOutput,
 		},
 		{name: "header without emit", headers: []HeaderFile{{Name: "a.h", Dir: "out", Emit: nil}}, wantIs: ErrMissingEmit},
+		{
+			name: "header with both emit functions",
+			headers: []HeaderFile{{Name: "a.h", Dir: "out", Emit: emitHeader, EmitWithError: func([]ArchitecturePort) (string, error) {
+				return "", nil
+			}}},
+			wantIs: ErrInvalidOption,
+		},
+		{name: "malformed build constraint", mutate: func(group *FileGroup[*testArch]) { group.BuildConstraint = "a ||" }, wantIs: ErrInvalidOption},
+		{
+			name: "malformed constraint override",
+			mutate: func(group *FileGroup[*testArch]) {
+				group.ArchBuildConstraint = map[Architecture]string{ArchitectureAMD64: "!"}
+			},
+			wantIs: ErrInvalidOption,
+		},
 		{name: "header with bad name", headers: []HeaderFile{{Name: "", Dir: "out", Emit: emitHeader}}, wantIs: ErrInvalidName},
 		{name: "go file escaping", goFiles: []GoFile{{Name: "a.go", Dir: "../up", Emit: emitHeader}}, wantIs: ErrInvalidPath},
 		{

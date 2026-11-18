@@ -77,12 +77,73 @@ func emitSumInt64(e *asmgen.Emitter, _ asmgen.ArchitecturePort) {
 	body.Return()
 }
 
+func newAddSignature() (asmgen.Signature, error) {
+	return asmgen.NewSignature(
+		[]asmgen.Parameter{
+			{Name: "dst", Kind: asmgen.ParameterSlice},
+			{Name: "a", Kind: asmgen.ParameterSlice},
+			{Name: "b", Kind: asmgen.ParameterSlice},
+		},
+		nil,
+	)
+}
+
+func emitAddInt32(e *asmgen.Emitter, _ asmgen.ArchitecturePort) {
+	addSignature, err := newAddSignature()
+	if err != nil {
+		e.Fail("add signature: %w", err)
+		return
+	}
+	body := asmgen_arch_wasm.NewBody(e)
+	body.LoadArgument(addSignature, "dst_base")
+	body.Op(asmwasm.Set, "R0")
+	body.LoadArgument(addSignature, "a_base")
+	body.Op(asmwasm.Set, "R1")
+	body.LoadArgument(addSignature, "b_base")
+	body.Op(asmwasm.Set, "R2")
+	body.LoadArgument(addSignature, "dst_len")
+	body.Op(asmwasm.Set, "R3")
+	body.Block("done", func() {
+		body.Loop("next", func() {
+			body.Op(asmwasm.Get, "R3")
+			body.Op(asmwasm.I64Const, "$4")
+			body.Op(asmwasm.I64LtU)
+			body.BrIf("done")
+			body.Op(asmwasm.Get, "R0")
+			body.Op(asmwasm.I32WrapI64)
+			for _, pointer := range []string{"R1", "R2"} {
+				body.Op(asmwasm.Get, pointer)
+				body.Op(asmwasm.I32WrapI64)
+				body.Op(asmwasm.V128Load, "$0")
+			}
+			body.Op(asmwasm.I32x4Add)
+			body.Op(asmwasm.V128Store, "$0", "$0")
+			for _, pointer := range []string{"R0", "R1", "R2"} {
+				body.Op(asmwasm.Get, pointer)
+				body.Op(asmwasm.I64Const, "$16")
+				body.Op(asmwasm.I64Add)
+				body.Op(asmwasm.Set, pointer)
+			}
+			body.Op(asmwasm.Get, "R3")
+			body.Op(asmwasm.I64Const, "$4")
+			body.Op(asmwasm.I64Sub)
+			body.Op(asmwasm.Set, "R3")
+			body.Br("next")
+		})
+	})
+	body.Return()
+}
+
 func TestGeneratedKernelMatchesTheGoldenFile(t *testing.T) {
 	t.Parallel()
 
 	sumSignature, err := newSumSignature()
 	require.NoError(t, err)
 	sumFrame, err := sumSignature.FrameSize(0)
+	require.NoError(t, err)
+	addSignature, err := newAddSignature()
+	require.NoError(t, err)
+	addFrame, err := addSignature.FrameSize(0)
 	require.NoError(t, err)
 	testCases := []struct {
 		name   string
@@ -107,6 +168,31 @@ func TestGeneratedKernelMatchesTheGoldenFile(t *testing.T) {
 					Name:            "sumInt64",
 					Comment:         "sumInt64 returns the sum of values.",
 					FrameSize:       sumFrame,
+					Flags:           "NOSPLIT",
+					ArchFlags:       nil,
+					ArchFrameSize:   nil,
+					Architectures:   nil,
+				}},
+			},
+		},
+		{
+			name:   "lane-wise add of int32 slices",
+			golden: "add_int32_wasm.s",
+			group: asmgen.FileGroup[asmgen.ArchitecturePort]{
+				BaseName:              "add_int32",
+				OutputDir:             "out",
+				BuildConstraint:       "!safe",
+				ArchBuildConstraint:   map[asmgen.Architecture]string{asmgen.ArchitectureWASM: "!safe && js"},
+				HeaderComment:         "",
+				HeaderCommentFunction: nil,
+				Includes:              []string{"textflag.h"},
+				Architectures:         []asmgen.Architecture{asmgen.ArchitectureWASM},
+				Handlers: []asmgen.HandlerDefinition[asmgen.ArchitecturePort]{{
+					CommentFunction: nil,
+					Emit:            emitAddInt32,
+					Name:            "addInt32",
+					Comment:         "addInt32 sets dst[i] = a[i] + b[i] for every whole vector of four lanes.",
+					FrameSize:       addFrame,
 					Flags:           "NOSPLIT",
 					ArchFlags:       nil,
 					ArchFrameSize:   nil,
