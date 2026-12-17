@@ -19,6 +19,8 @@
 package asmgen_arch_wasm
 
 import (
+	"context"
+
 	"piko.sh/asmgen"
 )
 
@@ -43,6 +45,11 @@ func New() *WasmArch {
 // Returns asmgen.Architecture which is always ArchitectureWASM.
 func (*WasmArch) Arch() asmgen.Architecture { return asmgen.ArchitectureWASM }
 
+// ByteOrder returns the native byte order of WebAssembly linear memory.
+//
+// Returns asmgen.ByteOrder which is ArchitectureWASM's byte order, LittleEndian.
+func (*WasmArch) ByteOrder() asmgen.ByteOrder { return asmgen.ArchitectureWASM.ByteOrder() }
+
 // BuildConstraint returns the build constraint suffix for wasm.
 //
 // Returns string which is " && wasm".
@@ -54,6 +61,6 @@ func (*WasmArch) BuildConstraint() string { return " && wasm" }
 //
 // Returns error which joins every problem found, each prefixed with its line number
 // within the body, or nil when the body is sound.
-func (*WasmArch) ValidateHandler(_ string, body string) error {
-	return validateBody(body)
+func (*WasmArch) ValidateHandler(ctx context.Context, _ string, body string) error {
+	return validateBody(ctx, body)
 }

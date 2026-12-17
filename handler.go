@@ -153,10 +153,31 @@ const (
 
 	// ArchitectureWASM targets WebAssembly (wasm) through the Go assembler's wasm syntax.
 	ArchitectureWASM Architecture = "wasm"
+
+	// ArchitecturePPC64LE targets 64-bit PowerPC little-endian (ppc64le).
+	ArchitecturePPC64LE Architecture = "ppc64le"
+
+	// ArchitecturePPC64 targets 64-bit PowerPC big-endian (ppc64).
+	ArchitecturePPC64 Architecture = "ppc64"
+
+	// ArchitecturePPC64X targets shared 64-bit PowerPC files compiled for both ppc64 and
+	// ppc64le.
+	ArchitecturePPC64X Architecture = "ppc64x"
+
+	// ArchitectureS390X targets IBM Z 64-bit big-endian (s390x).
+	ArchitectureS390X Architecture = "s390x"
 )
 
 var (
 	// knownArchitectures lists every architecture the core names, in the order include paths
 	// are rewritten for the target architecture.
-	knownArchitectures = []Architecture{ArchitectureAMD64, ArchitectureARM64, ArchitectureWASM}
+	knownArchitectures = []Architecture{
+		ArchitectureAMD64,
+		ArchitectureARM64,
+		ArchitectureWASM,
+		ArchitecturePPC64LE,
+		ArchitecturePPC64X,
+		ArchitecturePPC64,
+		ArchitectureS390X,
+	}
 )

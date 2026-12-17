@@ -49,7 +49,7 @@ func generateOneS(t *testing.T, opts ...Option) string {
 	t.Helper()
 	writer := newMemWriter()
 	group := minimalGroup("foo")
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil, opts...)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil, opts...)
 	require.NoError(t, err)
 	return string(writer.files[filepath.Join("out", "foo_amd64.s")])
 }
@@ -91,4 +91,31 @@ func TestWithFileHeader_NormalisesTrailingNewlines(t *testing.T) {
 		generateOneS(t, WithFileHeader("// hi")),
 		generateOneS(t, WithFileHeader("// hi\n\n\n")),
 		"trailing newlines in the supplied header must be normalised away")
+}
+
+func TestOptionsValidationRejectsNilAndUnsafeHeaders(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		options []Option
+	}{
+		{name: "nil option", options: []Option{nil}},
+		{name: "empty tool name", options: []Option{WithGeneratedByTool("")}},
+		{name: "multi-line tool name", options: []Option{WithGeneratedByTool("tool\n// bad")}},
+		{name: "header line without comment prefix", options: []Option{WithFileHeader("not a comment")}},
+		{name: "header with carriage return", options: []Option{WithFileHeader("// ok\r\n// two")}},
+		{name: "header with build directive", options: []Option{WithFileHeader("// licence\n//go:build ignore")}},
+		{name: "header with other go directive", options: []Option{WithFileHeader("//go:generate echo")}},
+		{name: "header with legacy build constraint", options: []Option{WithFileHeader("//+build ignore")}},
+	}
+	group := minimalGroup("opt")
+	architectures := []*testArch{newAMD64Arch()}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := RenderFiles(t.Context(), architectures, []FileGroup[*testArch]{group}, nil, nil, testCase.options...)
+			require.ErrorIs(t, err, ErrInvalidOption)
+		})
+	}
 }

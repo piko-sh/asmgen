@@ -18,6 +18,10 @@
 
 package asmgen
 
+import (
+	"context"
+)
+
 // ArchitecturePort defines the minimal driven port that each architecture adapter must
 // implement. It provides only the identity information needed by the file generation
 // framework to produce correctly named and tagged .s files.
@@ -41,13 +45,16 @@ type ArchitecturePort interface {
 // HandlerValidator is an optional interface an architecture adapter implements to check
 // each emitted handler body before it is written.
 type HandlerValidator interface {
-	// ValidateHandler checks the emitted body of the named handler.
+	// ValidateHandler checks the emitted assembly for one handler.
+	//
+	// The built-in validators parse a frameless TEXT body without the original flags, frame
+	// size or group includes.
 	//
 	// Takes name (string) which is the handler name.
 	// Takes body (string) which is the emitted text without its comment or TEXT directive.
 	//
 	// Returns error which reports problems in the handler body.
-	ValidateHandler(name string, body string) error
+	ValidateHandler(ctx context.Context, name string, body string) error
 }
 
 // FileSystemWriterPort writes generated assembly, header and Go files.
@@ -57,8 +64,8 @@ type FileSystemWriterPort interface {
 	// Takes path (string) which is the output file path.
 	// Takes data ([]byte) which is the content to write.
 	//
-	// Returns error when the file cannot be written.
-	WriteFile(path string, data []byte) error
+	// Returns error when the file cannot be written or ctx has ended.
+	WriteFile(ctx context.Context, path string, data []byte) error
 }
 
 // FileSystemReaderPort reads existing files so generated output can be compared with
@@ -69,6 +76,7 @@ type FileSystemReaderPort interface {
 	// Takes path (string) which is the file path.
 	//
 	// Returns []byte which is the file content.
-	// Returns error which wraps fs.ErrNotExist when the file does not exist.
-	ReadFile(path string) ([]byte, error)
+	// Returns error which wraps fs.ErrNotExist when the file does not exist, or reports that
+	// the file cannot be read or ctx has ended.
+	ReadFile(ctx context.Context, path string) ([]byte, error)
 }

@@ -19,16 +19,19 @@
 package asmgen
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sync"
 )
 
-// MemoryFileSystem keeps generated files in memory and is safe for concurrent use.
+// MemoryFileSystem keeps generated files in memory and is safe for concurrent use. Its
+// zero value is ready to use.
 type MemoryFileSystem struct {
-	// files maps each written path to a private copy of its content.
+	// files maps each cleaned relative path to a private copy of its content.
 	files map[string][]byte
 
 	// mu guards files.
@@ -48,32 +51,53 @@ func NewMemoryFileSystem() *MemoryFileSystem {
 	return &MemoryFileSystem{files: make(map[string][]byte), mu: sync.Mutex{}}
 }
 
-// WriteFile stores a copy of data under path, replacing any earlier content.
+// WriteFile stores a copy of data under path, replacing any earlier content. Paths are
+// validated and cleaned identically to DiskFileSystem.
 //
-// Takes path (string) which is the output file path.
+// Takes path (string) which is the output file path, relative to the project root.
 // Takes data ([]byte) which is the file content.
 //
-// Returns error which is always nil.
+// Returns error which wraps ErrInvalidPath when path is invalid, or ErrCancelled and the
+// context's cause when ctx has ended.
 //
-// Concurrency: Concurrent calls are protected by the file-map mutex.
-func (m *MemoryFileSystem) WriteFile(path string, data []byte) error {
+// Concurrency: Safe for concurrent use.
+func (m *MemoryFileSystem) WriteFile(ctx context.Context, path string, data []byte) error {
+	if ctx.Err() != nil {
+		return cancelledError(ctx)
+	}
+	if err := validateRelativePath(path); err != nil {
+		return err
+	}
+	cleaned := filepath.Clean(path)
 	clone := slices.Clone(data)
 	m.mu.Lock()
-	m.files[path] = clone
+	if m.files == nil {
+		m.files = make(map[string][]byte)
+	}
+	m.files[cleaned] = clone
 	m.mu.Unlock()
 	return nil
 }
 
 // ReadFile returns a copy of the content stored under path.
 //
-// Takes path (string) which is the file path.
+// Takes path (string) which is the file path, relative to the project root.
 //
 // Returns []byte which is a copy of the content.
-// Returns error which wraps fs.ErrNotExist when nothing was written to path.
-func (m *MemoryFileSystem) ReadFile(path string) ([]byte, error) {
-	data, ok := m.File(path)
+// Returns error which wraps ErrInvalidPath when path is invalid, fs.ErrNotExist when
+// nothing was written to path, or ErrCancelled and the context's cause when ctx has
+// ended.
+func (m *MemoryFileSystem) ReadFile(ctx context.Context, path string) ([]byte, error) {
+	if ctx.Err() != nil {
+		return nil, cancelledError(ctx)
+	}
+	if err := validateRelativePath(path); err != nil {
+		return nil, err
+	}
+	cleaned := filepath.Clean(path)
+	data, ok := m.File(cleaned)
 	if !ok {
-		return nil, fmt.Errorf("reading %q: %w", path, fs.ErrNotExist)
+		return nil, fmt.Errorf("reading %q: %w", cleaned, fs.ErrNotExist)
 	}
 	return data, nil
 }
@@ -83,12 +107,16 @@ func (m *MemoryFileSystem) ReadFile(path string) ([]byte, error) {
 // Takes path (string) which is the output file path.
 //
 // Returns []byte which is a copy of the content.
-// Returns bool which is false when nothing was written to path.
+// Returns bool which is false when path is invalid or nothing was written to path.
 //
-// Concurrency: Concurrent calls are protected by the file-map mutex.
+// Concurrency: Safe for concurrent use.
 func (m *MemoryFileSystem) File(path string) ([]byte, bool) {
+	if validateRelativePath(path) != nil {
+		return nil, false
+	}
+	cleaned := filepath.Clean(path)
 	m.mu.Lock()
-	data, ok := m.files[path]
+	data, ok := m.files[cleaned]
 	m.mu.Unlock()
 	return slices.Clone(data), ok
 }

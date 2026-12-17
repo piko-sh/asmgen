@@ -32,6 +32,78 @@ func TestArch(t *testing.T) {
 
 	arch := New()
 	assert.Equal(t, asmgen.ArchitectureARM64, arch.Arch())
+	assert.Equal(t, asmgen.LittleEndian, arch.ByteOrder())
+}
+
+func TestJumpIndirectAndJumpTable(t *testing.T) {
+	t.Parallel()
+
+	e := asmgen.NewEmitter()
+	New().JumpTable(e, " dispatchTable<> ", " R0", "R1 ", " R2 ")
+	require.NoError(t, e.Err())
+	assert.Equal(t,
+		"\tMOVD $dispatchTable<>(SB), R1\n"+
+			"\tMOVD (R1)(R0<<3), R2\n"+
+			"\tJMP  (R2)\n",
+		e.String(),
+	)
+}
+
+func TestHelpersRejectBlankOperands(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		emit    func(arch *ARM64Arch, e *asmgen.Emitter)
+		name    string
+		wantErr string
+	}{
+		{
+			name:    "jump indirect without a target",
+			emit:    func(arch *ARM64Arch, e *asmgen.Emitter) { arch.JumpIndirect(e, " ") },
+			wantErr: "arm64 JumpIndirect requires non-empty operands",
+		},
+		{
+			name:    "jump table without a symbol",
+			emit:    func(arch *ARM64Arch, e *asmgen.Emitter) { arch.JumpTable(e, "", "R0", "R1", "R2") },
+			wantErr: "arm64 JumpTable requires non-empty operands; operand 1 of 4 is blank",
+		},
+		{
+			name:    "jump table with base equal to index",
+			emit:    func(arch *ARM64Arch, e *asmgen.Emitter) { arch.JumpTable(e, "dispatchTable<>", "R0", " R0 ", "R2") },
+			wantErr: `arm64 JumpTable requires base "R0" to differ from index "R0"`,
+		},
+		{
+			name:    "branch without a label",
+			emit:    func(arch *ARM64Arch, e *asmgen.Emitter) { arch.BranchIf(e, ConditionEqual, "") },
+			wantErr: "arm64 branch requires non-empty operands",
+		},
+		{
+			name:    "unconditional branch without a label",
+			emit:    func(arch *ARM64Arch, e *asmgen.Emitter) { arch.UnconditionalBranch(e, "") },
+			wantErr: "arm64 unconditional branch requires non-empty operands",
+		},
+		{
+			name:    "test and branch without a label",
+			emit:    func(arch *ARM64Arch, e *asmgen.Emitter) { arch.TestAndBranchIf(e, "R0", asmgen.TestZero, "") },
+			wantErr: "arm64 test-and-branch requires non-empty operands; operand 2 of 2 is blank",
+		},
+		{
+			name:    "test and branch without a register",
+			emit:    func(arch *ARM64Arch, e *asmgen.Emitter) { arch.TestAndBranchIf(e, " ", asmgen.TestNonZero, "done") },
+			wantErr: "arm64 test-and-branch requires non-empty operands; operand 1 of 2 is blank",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := asmgen.NewEmitter()
+			testCase.emit(New(), e)
+			require.ErrorIs(t, e.Err(), asmgen.ErrHandlerEmission)
+			assert.ErrorContains(t, e.Err(), testCase.wantErr)
+			assert.Empty(t, e.String())
+		})
+	}
 }
 
 func TestBuildConstraint(t *testing.T) {

@@ -16,10 +16,6 @@
 // oppression. We built this to empower people, not to enable those who would
 // strip others of their rights and dignity.
 
-// Package asmamd64 exports Plan 9 AMD64 mnemonic and directive constants.
-//
-// Instruction constants use the Operation prefix. Assembler directives use the Directive
-// prefix. The earlier Instruction names remain as deprecated aliases.
 package asmamd64
 
 const (
@@ -41,31 +37,6 @@ const (
 
 	// OperationRepeatStringPrefixInline is the inline "REP;" prefix.
 	OperationRepeatStringPrefixInline = "REP;"
-
-	// InstructionCompareStringByte is the CMPSB string-instruction.
-	//
-	// Deprecated: use OperationCompareStringByte.
-	InstructionCompareStringByte = OperationCompareStringByte
-
-	// InstructionMoveStringQuad is the MOVSQ string-instruction.
-	//
-	// Deprecated: use OperationMoveStringQuad.
-	InstructionMoveStringQuad = OperationMoveStringQuad
-
-	// InstructionNoLocalPointers is the NO_LOCAL_POINTERS funcdata directive.
-	//
-	// Deprecated: use DirectiveNoLocalPointers.
-	InstructionNoLocalPointers = DirectiveNoLocalPointers
-
-	// InstructionRepeatStringPrefix is the REP prefix.
-	//
-	// Deprecated: use OperationRepeatStringPrefix.
-	InstructionRepeatStringPrefix = OperationRepeatStringPrefix
-
-	// InstructionRepeatStringPrefixInline is the inline REP prefix.
-	//
-	// Deprecated: use OperationRepeatStringPrefixInline.
-	InstructionRepeatStringPrefixInline = OperationRepeatStringPrefixInline
 
 	// OperationAbsolutePackedBytes is the PABSB mnemonic.
 	OperationAbsolutePackedBytes = "PABSB"
@@ -172,22 +143,38 @@ const (
 	// OperationBitwiseXorPacked is the PXOR mnemonic.
 	OperationBitwiseXorPacked = "PXOR"
 
-	// OperationBlendVariablePackedBytes is the PBLENDVB mnemonic.
+	// OperationBlendVariablePackedBytes selects each byte from X1 when the corresponding
+	// sign bit in X0 is set and keeps X2 otherwise. The mask register in PBLENDVB X0, X1, X2
+	// must be X0.
 	OperationBlendVariablePackedBytes = "PBLENDVB"
 
-	// OperationBlendVariablePackedDoubles is the BLENDVPD mnemonic.
+	// OperationBlendVariablePackedDoubles selects each 64-bit lane from X1 when the
+	// corresponding sign bit in X0 is set and keeps X2 otherwise. The mask register in
+	// BLENDVPD X0, X1, X2 must be X0.
 	OperationBlendVariablePackedDoubles = "BLENDVPD"
 
-	// OperationBlendVariablePackedSingles is the BLENDVPS mnemonic.
+	// OperationBlendVariablePackedSingles selects each 32-bit lane from X1 when the
+	// corresponding sign bit in X0 is set and keeps X2 otherwise. The mask register in
+	// BLENDVPS X0, X1, X2 must be X0.
 	OperationBlendVariablePackedSingles = "BLENDVPS"
+
+	// OperationCPUIdentification queries CPU identification and feature flags using EAX and
+	// ECX. CPUID writes the results to EAX, EBX, ECX and EDX.
+	OperationCPUIdentification = "CPUID"
 
 	// OperationCall is the CALL mnemonic: push the return PC and branch to a subroutine.
 	OperationCall = "CALL"
 
-	// OperationCompare64Bits is the CMPQ mnemonic: 64-bit compare, setting EFLAGS.
+	// OperationCompare32Bits sets flags for the 32-bit difference src1 - src2 in CMPL src1,
+	// src2.
+	OperationCompare32Bits = "CMPL"
+
+	// OperationCompare64Bits sets flags for the 64-bit difference src1 - src2 in CMPQ src1,
+	// src2.
 	OperationCompare64Bits = "CMPQ"
 
-	// OperationCompare8Bits is the CMPB mnemonic: 8-bit subtract for flags.
+	// OperationCompare8Bits sets flags for the 8-bit difference src1 - src2 in CMPB src1,
+	// src2.
 	OperationCompare8Bits = "CMPB"
 
 	// OperationCompareEqualPackedBytes is the PCMPEQB mnemonic.
@@ -233,10 +220,6 @@ const (
 	// CMPPS X1, X0, $p sets each X0 lane to all ones where X0 <p> X1 holds, else zero. The
 	// predicate p is 0 EQ, 1 LT, 2 LE, 3 UNORD, 4 NEQ, 5 NLT, 6 NLE, 7 ORD.
 	OperationComparePackedSingles = "CMPPS"
-
-	// OperationCompareUnorderedScalarDouble is the UCOMISD mnemonic: unordered compare of
-	// two scalar 64-bit floats, setting EFLAGS.
-	OperationCompareUnorderedScalarDouble = "UCOMISD"
 
 	// OperationConditionalMove64BitsIfCarryClear is the CMOVQCC mnemonic: move 8 bytes only
 	// when the carry flag is clear.
@@ -306,13 +289,24 @@ const (
 	// DIVPS X1, X0 sets X0 = X0 / X1.
 	OperationDividePackedSingles = "DIVPS"
 
-	// OperationDivideScalarDouble is the DIVSD mnemonic: divide two scalar 64-bit floats in
-	// the low lane of an XMM pair.
+	// OperationDivideScalarDouble sets the low lane of X0 to X0 / X1 in DIVSD X1, X0.
 	OperationDivideScalarDouble = "DIVSD"
 
-	// OperationDivideScalarSingle is the DIVSS mnemonic: divide two scalar 32-bit floats in
-	// the low lane of an XMM pair.
+	// OperationDivideScalarSingle sets the low lane of X0 to X0 / X1 in DIVSS X1, X0.
 	OperationDivideScalarSingle = "DIVSS"
+
+	// OperationEvexBitwiseXorPackedDoublewords computes the bitwise XOR of packed 32-bit
+	// integers with AVX-512.
+	OperationEvexBitwiseXorPackedDoublewords = "VPXORD"
+
+	// OperationEvexCompareUnsignedPackedDoublewords compares unsigned 32-bit lanes of Z2
+	// against Z1. VPCMPUD $p, Z1, Z2, K1 sets the corresponding bit in K1 when predicate p
+	// holds.
+	OperationEvexCompareUnsignedPackedDoublewords = "VPCMPUD"
+
+	// OperationExtendedGetControlRegister reads the extended control register selected by
+	// ECX into EDX:EAX.
+	OperationExtendedGetControlRegister = "XGETBV"
 
 	// OperationIncrement64Bits is the INCQ mnemonic: 64-bit in-place add of 1.
 	OperationIncrement64Bits = "INCQ"
@@ -352,8 +346,8 @@ const (
 	// OperationJumpIfLessSigned is the JL mnemonic: branch if signed less.
 	OperationJumpIfLessSigned = "JL"
 
-	// OperationJumpIfLessSignedAlt is the JLT mnemonic, Plan 9's alternate spelling of JL
-	// (signed strictly less). See operationJumpIfGreaterSignedAlt.
+	// OperationJumpIfLessSignedAlt names JLT, the alternative spelling of JL for signed
+	// less-than branches.
 	OperationJumpIfLessSignedAlt = "JLT"
 
 	// OperationJumpIfNotEqual is the JNE mnemonic: branch if not equal (alias of JNZ).
@@ -509,6 +503,10 @@ const (
 	// OperationMoveMaskPackedBytes is the PMOVMSKB mnemonic.
 	OperationMoveMaskPackedBytes = "PMOVMSKB"
 
+	// OperationMoveOpmask16Bits moves a 16-bit AVX-512 mask between a mask register and
+	// another register or memory.
+	OperationMoveOpmask16Bits = "KMOVW"
+
 	// OperationMovePackedSinglesHighToLow is the MOVHLPS mnemonic: copy the two high 32-bit
 	// floats of the source XMM into the two low lanes of the destination.
 	OperationMovePackedSinglesHighToLow = "MOVHLPS"
@@ -653,7 +651,7 @@ const (
 	// results.
 	OperationSetIfParitySet = "SETPS"
 
-	// OperationShiftLeft64Bits is the SHLQ mnemonic: 64-bit logical left shift.
+	// OperationShiftLeft64Bits shifts dst left by an immediate count or CL.
 	OperationShiftLeft64Bits = "SHLQ"
 
 	// OperationShiftLeftLogicalDoubleQuadword is the PSLLO mnemonic.
@@ -668,15 +666,15 @@ const (
 	// OperationShiftLeftPackedWords is the PSLLW mnemonic.
 	OperationShiftLeftPackedWords = "PSLLW"
 
-	// OperationShiftRight32Bits is the SHRL mnemonic: 32-bit logical shift right
-	// (zero-extending).
+	// OperationShiftRight32Bits shifts the low 32 bits of dst right with zero fill by an
+	// immediate count or CL. A register destination has its upper 32 bits cleared.
 	OperationShiftRight32Bits = "SHRL"
 
-	// OperationShiftRight64Bits is the SHRQ mnemonic: 64-bit logical right shift.
+	// OperationShiftRight64Bits shifts dst right with zero fill by an immediate count or CL.
 	OperationShiftRight64Bits = "SHRQ"
 
-	// OperationShiftRightArithmetic64Bits is the SARQ mnemonic: 64-bit arithmetic shift
-	// right (sign-extending).
+	// OperationShiftRightArithmetic64Bits shifts dst right with sign extension by an
+	// immediate count or CL.
 	OperationShiftRightArithmetic64Bits = "SARQ"
 
 	// OperationShiftRightArithmeticPackedDoublewords is the PSRAL mnemonic.
@@ -758,6 +756,10 @@ const (
 	// OperationTestPacked is the PTEST mnemonic.
 	OperationTestPacked = "PTEST"
 
+	// OperationUnorderedCompareScalarDouble sets flags by comparing the low float64 lane of
+	// X0 with that of X1 in UCOMISD X1, X0. A NaN makes the comparison unordered.
+	OperationUnorderedCompareScalarDouble = "UCOMISD"
+
 	// OperationUnpackHighPackedQuadwords is the PUNPCKHQDQ mnemonic.
 	OperationUnpackHighPackedQuadwords = "PUNPCKHQDQ"
 
@@ -796,7 +798,8 @@ const (
 	// root.
 	OperationSquareRootScalarSingle = "SQRTSS"
 
-	// OperationSubtract64Bits is the SUBQ mnemonic: signed/unsigned 64-bit subtract.
+	// OperationSubtract64Bits subtracts src from dst in SUBQ src, dst and stores the 64-bit
+	// result in dst.
 	OperationSubtract64Bits = "SUBQ"
 
 	// OperationSubtractPackedSingles is the SUBPS mnemonic.
@@ -804,12 +807,10 @@ const (
 	// SUBPS X1, X0 sets X0 = X0 - X1.
 	OperationSubtractPackedSingles = "SUBPS"
 
-	// OperationSubtractScalarDouble is the SUBSD mnemonic: subtract two scalar 64-bit floats
-	// in the low lane of an XMM pair.
+	// OperationSubtractScalarDouble sets the low lane of X0 to X0 - X1 in SUBSD X1, X0.
 	OperationSubtractScalarDouble = "SUBSD"
 
-	// OperationSubtractScalarSingle is the SUBSS mnemonic: subtract two scalar 32-bit floats
-	// in the low lane of an XMM pair.
+	// OperationSubtractScalarSingle sets the low lane of X0 to X0 - X1 in SUBSS X1, X0.
 	OperationSubtractScalarSingle = "SUBSS"
 
 	// OperationTest64Bits is the TESTQ mnemonic: 64-bit bitwise AND that discards the result
@@ -820,8 +821,8 @@ const (
 	// and only sets EFLAGS.
 	OperationTest8Bits = "TESTB"
 
-	// OperationUnorderedCompareScalarSingle is the UCOMISS mnemonic: unordered compare of
-	// two scalar 32-bit floats, setting EFLAGS.
+	// OperationUnorderedCompareScalarSingle sets flags by comparing the low float32 lane of
+	// X0 with that of X1 in UCOMISS X1, X0. A NaN makes the comparison unordered.
 	OperationUnorderedCompareScalarSingle = "UCOMISS"
 
 	// OperationUnpackHighPackedDoubles is the UNPCKHPD mnemonic: interleave the high 64-bit
@@ -978,10 +979,12 @@ const (
 	// VPCMPGTW Y1, Y2, Y0 sets each Y0 lane to all ones where Y2 > Y1 (signed), else zero.
 	OperationVexCompareGreaterSignedPackedWords = "VPCMPGTW"
 
-	// OperationVexComparePackedDoubles is the VCMPPD mnemonic.
+	// OperationVexComparePackedDoubles compares float64 lanes of Y2 against Y1. VCMPPD $p,
+	// Y1, Y2, Y0 sets each lane of Y0 to all ones when predicate p holds and zero otherwise.
 	OperationVexComparePackedDoubles = "VCMPPD"
 
-	// OperationVexComparePackedSingles is the VCMPPS mnemonic.
+	// OperationVexComparePackedSingles compares float32 lanes of Y2 against Y1. VCMPPS $p,
+	// Y1, Y2, Y0 sets each lane of Y0 to all ones when predicate p holds and zero otherwise.
 	OperationVexComparePackedSingles = "VCMPPS"
 
 	// OperationVexConvertPackedDoublesToSingles is the VCVTPD2PSY mnemonic.
@@ -1012,8 +1015,8 @@ const (
 	// VDIVPS Y1, Y2, Y0 sets Y0 = Y2 / Y1.
 	OperationVexDividePackedSingles = "VDIVPS"
 
-	// OperationVexDivideScalarSingle is the VDIVSS mnemonic: VEX-encoded scalar 32-bit float
-	// divide.
+	// OperationVexDivideScalarSingle sets the low lane of X0 to X2 / X1 in VDIVSS X1, X2,
+	// X0.
 	OperationVexDivideScalarSingle = "VDIVSS"
 
 	// OperationVexExtractFloat128 is the VEXTRACTF128 mnemonic: extract a 128-bit lane from
@@ -1023,16 +1026,16 @@ const (
 	// OperationVexExtractInteger128 is the VEXTRACTI128 mnemonic.
 	OperationVexExtractInteger128 = "VEXTRACTI128"
 
-	// OperationVexFusedMultiplyAdd231PackedDoubles is the VFMADD231PD mnemonic: dst += src1
-	// * src2 over four packed 64-bit floats.
+	// OperationVexFusedMultiplyAdd231PackedDoubles computes Y0 = Y0 + Y2*Y1 over four packed
+	// 64-bit floats with one rounding in VFMADD231PD Y1, Y2, Y0.
 	OperationVexFusedMultiplyAdd231PackedDoubles = "VFMADD231PD"
 
-	// OperationVexFusedMultiplyAdd231PackedSingles is the VFMADD231PS mnemonic: dst += src1
-	// * src2 over eight packed 32-bit floats.
+	// OperationVexFusedMultiplyAdd231PackedSingles computes Y0 = Y0 + Y2*Y1 over eight
+	// packed 32-bit floats with one rounding in VFMADD231PS Y1, Y2, Y0.
 	OperationVexFusedMultiplyAdd231PackedSingles = "VFMADD231PS"
 
-	// OperationVexFusedMultiplyAdd231ScalarSingle is the VFMADD231SS mnemonic: scalar 32-bit
-	// float fused multiply-add (dst += src1 * src2).
+	// OperationVexFusedMultiplyAdd231ScalarSingle sets the low lane of X0 to X0 + X2*X1 with
+	// one rounding in VFMADD231SS X1, X2, X0.
 	OperationVexFusedMultiplyAdd231ScalarSingle = "VFMADD231SS"
 
 	// OperationVexGatherDoublewordIndexDoublewords is the VPGATHERDD mnemonic.
@@ -1116,8 +1119,16 @@ const (
 	// OperationVexMinimumUnsignedPackedWords is the VPMINUW mnemonic.
 	OperationVexMinimumUnsignedPackedWords = "VPMINUW"
 
+	// OperationVexMove32Bits moves 32 bits between the low lane of an XMM register and
+	// memory or a general-purpose register.
+	OperationVexMove32Bits = "VMOVD"
+
 	// OperationVexMoveMaskPackedBytes is the VPMOVMSKB mnemonic.
 	OperationVexMoveMaskPackedBytes = "VPMOVMSKB"
+
+	// OperationVexMoveMaskPackedSingles packs the sign bits of float32 lanes into a
+	// general-purpose register.
+	OperationVexMoveMaskPackedSingles = "VMOVMSKPS"
 
 	// OperationVexMoveScalarDouble is the VMOVSD mnemonic: VEX-encoded move of a scalar
 	// 64-bit float.
@@ -1211,7 +1222,8 @@ const (
 	// OperationVexPackUnsignedSaturateWordsToBytes is the VPACKUSWB mnemonic.
 	OperationVexPackUnsignedSaturateWordsToBytes = "VPACKUSWB"
 
-	// OperationVexPermuteDoublewords is the VPERMD mnemonic.
+	// OperationVexPermuteDoublewords gathers 32-bit lanes from Y1 into Y0 using indices from
+	// Y2 in VPERMD Y1, Y2, Y0.
 	OperationVexPermuteDoublewords = "VPERMD"
 
 	// OperationVexPermuteQuadwords is the VPERMQ mnemonic.
@@ -1321,8 +1333,8 @@ const (
 	// VPSUBW Y1, Y2, Y0 sets Y0 = Y2 - Y1.
 	OperationVexSubtractPackedWords = "VPSUBW"
 
-	// OperationVexSubtractScalarSingle is the VSUBSS mnemonic: VEX-encoded scalar 32-bit
-	// float subtract.
+	// OperationVexSubtractScalarSingle sets the low lane of X0 to X2 - X1 in VSUBSS X1, X2,
+	// X0.
 	OperationVexSubtractScalarSingle = "VSUBSS"
 
 	// OperationVexSumAbsoluteDifferencesPackedBytes is the VPSADBW mnemonic.
@@ -1331,8 +1343,8 @@ const (
 	// OperationVexTestPacked is the VPTEST mnemonic.
 	OperationVexTestPacked = "VPTEST"
 
-	// OperationVexUnorderedCompareScalarSingle is the VUCOMISS mnemonic: VEX-encoded
-	// unordered compare of two scalar 32-bit floats.
+	// OperationVexUnorderedCompareScalarSingle sets flags by comparing the low float32 lane
+	// of X0 with that of X1 in VUCOMISS X1, X0. A NaN makes the comparison unordered.
 	OperationVexUnorderedCompareScalarSingle = "VUCOMISS"
 
 	// OperationVexXorPackedDoubles is the VXORPD mnemonic: VEX-encoded bitwise XOR of four

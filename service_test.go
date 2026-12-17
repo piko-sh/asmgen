@@ -19,6 +19,7 @@
 package asmgen
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -42,7 +43,7 @@ type memWriter struct {
 	files map[string][]byte
 }
 
-func (w *memWriter) WriteFile(path string, data []byte) error {
+func (w *memWriter) WriteFile(_ context.Context, path string, data []byte) error {
 	w.files[path] = data
 	return nil
 }
@@ -51,7 +52,7 @@ type errWriter struct {
 	err error
 }
 
-func (w *errWriter) WriteFile(_ string, _ []byte) error {
+func (w *errWriter) WriteFile(_ context.Context, _ string, _ []byte) error {
 	return w.err
 }
 
@@ -59,7 +60,7 @@ type failingReader struct {
 	err error
 }
 
-func (r *failingReader) ReadFile(string) ([]byte, error) {
+func (r *failingReader) ReadFile(context.Context, string) ([]byte, error) {
 	return nil, r.err
 }
 
@@ -68,7 +69,12 @@ type validatingArch struct {
 	testArch
 }
 
-func (a *validatingArch) ValidateHandler(name string, body string) error {
+var _ HandlerValidator = (*validatingArch)(nil)
+
+func (a *validatingArch) ValidateHandler(ctx context.Context, name string, body string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return a.validate(name, body)
 }
 
@@ -121,7 +127,7 @@ func TestGenerateFiles_ProducesCorrectFilename(t *testing.T) {
 	writer := newMemWriter()
 	group := minimalGroup("foo")
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	expectedPath := filepath.Join("out", "foo_amd64.s")
@@ -135,7 +141,7 @@ func TestGenerateFiles_LicenseHeaderPresent(t *testing.T) {
 	writer := newMemWriter()
 	group := minimalGroup("foo")
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	content := string(writer.files[filepath.Join("out", "foo_amd64.s")])
@@ -148,7 +154,7 @@ func TestGenerateFiles_BuildConstraintPresent(t *testing.T) {
 	writer := newMemWriter()
 	group := minimalGroup("foo")
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	content := string(writer.files[filepath.Join("out", "foo_amd64.s")])
@@ -162,7 +168,7 @@ func TestGenerateFiles_IncludesPresent(t *testing.T) {
 	group := minimalGroup("foo")
 	group.Includes = []string{"textflag.h", "offsets.h"}
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	content := string(writer.files[filepath.Join("out", "foo_amd64.s")])
@@ -177,7 +183,7 @@ func TestGenerateFiles_HeaderComment(t *testing.T) {
 	group := minimalGroup("foo")
 	group.HeaderComment = "Arithmetic handlers for the dispatch loop."
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	content := string(writer.files[filepath.Join("out", "foo_amd64.s")])
@@ -194,7 +200,7 @@ func TestGenerateFiles_HeaderCommentFunction(t *testing.T) {
 		return "dynamic header for " + string(arch)
 	}
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	content := string(writer.files[filepath.Join("out", "foo_amd64.s")])
@@ -225,7 +231,7 @@ func TestGenerateFiles_HandlerEmitted(t *testing.T) {
 		},
 	}
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	assert.True(t, emitCalled, "handler Emit function should have been called")
@@ -290,7 +296,7 @@ func TestGenerateFiles_TextDirectiveFormat(t *testing.T) {
 				Handlers:        []HandlerDefinition[*testArch]{tc.handler},
 			}
 
-			err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+			err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 			require.NoError(t, err)
 
 			content := string(writer.files[filepath.Join("out", "txt_amd64.s")])
@@ -325,7 +331,7 @@ func TestGenerateFiles_PerArchFlagAndFrameSizeOverride(t *testing.T) {
 	}
 
 	writer := newMemWriter()
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch(), newARM64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch(), newARM64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	amd64Content := string(writer.files[filepath.Join("out", "ovr_amd64.s")])
@@ -360,7 +366,7 @@ func TestGenerateFiles_PerArchOverridePartialFallsBack(t *testing.T) {
 	}
 
 	writer := newMemWriter()
-	err := GenerateFiles(writer, []*testArch{newARM64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newARM64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	arm64Content := string(writer.files[filepath.Join("out", "half_arm64.s")])
@@ -396,7 +402,7 @@ func TestGenerateFiles_ArchitectureFilter(t *testing.T) {
 		},
 	}
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	content := string(writer.files[filepath.Join("out", "filtered_amd64.s")])
@@ -425,7 +431,7 @@ func TestGenerateFiles_CommentFunction(t *testing.T) {
 		},
 	}
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	content := string(writer.files[filepath.Join("out", "cf_amd64.s")])
@@ -456,7 +462,7 @@ func TestGenerateFiles_BlankLinesBetweenHandlers(t *testing.T) {
 		},
 	}
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	content := string(writer.files[filepath.Join("out", "multi_amd64.s")])
@@ -479,7 +485,7 @@ func TestGenerateFiles_HeaderFileGenerated(t *testing.T) {
 		},
 	}
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, nil, []HeaderFile{header}, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, nil, []HeaderFile{header}, nil)
 	require.NoError(t, err)
 
 	assert.True(t, emitCalled, "HeaderFile Emit should have been called")
@@ -495,7 +501,7 @@ func TestGenerateFiles_WriterErrorPropagates(t *testing.T) {
 	writer := &errWriter{err: expectedError}
 	group := minimalGroup("fail")
 
-	err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, expectedError)
 }
@@ -507,10 +513,10 @@ func TestGenerateAndValidate_NoMismatches(t *testing.T) {
 	arch := newAMD64Arch()
 	group := minimalGroup("check")
 
-	err := GenerateFiles(fileSystem, []*testArch{arch}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), fileSystem, []*testArch{arch}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
-	mismatches, err := GenerateAndValidate(fileSystem, []*testArch{arch}, []FileGroup[*testArch]{group}, nil, nil)
+	mismatches, err := GenerateAndValidate(t.Context(), fileSystem, []*testArch{arch}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 	assert.Empty(t, mismatches)
 }
@@ -522,7 +528,7 @@ func TestGenerateAndValidate_DetectsDifference(t *testing.T) {
 	arch := newAMD64Arch()
 	group := minimalGroup("drift")
 
-	err := GenerateFiles(fileSystem, []*testArch{arch}, []FileGroup[*testArch]{group}, nil, nil)
+	err := GenerateFiles(t.Context(), fileSystem, []*testArch{arch}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 
 	relativePath := filepath.Join("out", "drift_amd64.s")
@@ -536,7 +542,7 @@ func TestGenerateAndValidate_DetectsDifference(t *testing.T) {
 	err = os.WriteFile(filePath, []byte(tampered), 0o600)
 	require.NoError(t, err)
 
-	mismatches, err := GenerateAndValidate(fileSystem, []*testArch{arch}, []FileGroup[*testArch]{group}, nil, nil)
+	mismatches, err := GenerateAndValidate(t.Context(), fileSystem, []*testArch{arch}, []FileGroup[*testArch]{group}, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, mismatches, 1)
 
@@ -581,11 +587,11 @@ func TestGenerateAndValidate_ComparesHeadersAndGoFiles(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			fileSystem := NewMemoryFileSystem()
-			require.NoError(t, GenerateFiles(fileSystem, architectures, groups, nil, nil))
+			require.NoError(t, GenerateFiles(t.Context(), fileSystem, architectures, groups, nil, nil))
 			for path, content := range testCase.files {
-				require.NoError(t, fileSystem.WriteFile(path, []byte(content)))
+				require.NoError(t, fileSystem.WriteFile(t.Context(), path, []byte(content)))
 			}
-			mismatches, err := GenerateAndValidate(fileSystem, architectures, groups, []HeaderFile{header}, []GoFile{goFile})
+			mismatches, err := GenerateAndValidate(t.Context(), fileSystem, architectures, groups, []HeaderFile{header}, []GoFile{goFile})
 			require.NoError(t, err)
 			if testCase.expected == nil {
 				require.Len(t, mismatches, 2)
@@ -604,7 +610,7 @@ func TestGenerateAndValidate_ReadErrorPropagates(t *testing.T) {
 	t.Parallel()
 
 	readError := errors.New("disk on fire")
-	_, err := GenerateAndValidate(&failingReader{err: readError}, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{minimalGroup("x")}, nil, nil)
+	_, err := GenerateAndValidate(t.Context(), &failingReader{err: readError}, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{minimalGroup("x")}, nil, nil)
 	require.ErrorIs(t, err, readError)
 }
 
@@ -613,8 +619,8 @@ func TestGenerate_RejectsNilPorts(t *testing.T) {
 
 	architectures := []*testArch{newAMD64Arch()}
 	groups := []FileGroup[*testArch]{minimalGroup("x")}
-	require.ErrorIs(t, GenerateFiles(nil, architectures, groups, nil, nil), ErrInvalidOption)
-	_, err := GenerateAndValidate(nil, architectures, groups, nil, nil)
+	require.ErrorIs(t, GenerateFiles(t.Context(), nil, architectures, groups, nil, nil), ErrInvalidOption)
+	_, err := GenerateAndValidate(t.Context(), nil, architectures, groups, nil, nil)
 	require.ErrorIs(t, err, ErrInvalidOption)
 }
 
@@ -622,11 +628,12 @@ func TestGenerateFiles_FailureWritesNothing(t *testing.T) {
 	t.Parallel()
 
 	failing := minimalGroup("bad")
+	failing.Handlers[0].Name = "badOp"
 	failing.Handlers[0].Emit = func(e *Emitter, _ *testArch) { e.Fail("broken") }
 	fileSystem := NewMemoryFileSystem()
 	header := HeaderFile{Name: "h.h", Dir: "out", Emit: func([]ArchitecturePort) string { return "" }}
 
-	err := GenerateFiles(fileSystem, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{minimalGroup("good"), failing}, []HeaderFile{header}, nil)
+	err := GenerateFiles(t.Context(), fileSystem, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{minimalGroup("good"), failing}, []HeaderFile{header}, nil)
 	require.ErrorIs(t, err, ErrHandlerEmission)
 	assert.Empty(t, fileSystem.Paths(), "no file may be written when any file fails to generate")
 }
@@ -646,6 +653,10 @@ func TestResolveArchInclude(t *testing.T) {
 		{name: "directory naming an architecture is untouched", include: "wasmtime/x_amd64.h", architecture: ArchitectureARM64, expected: "wasmtime/x_arm64.h"},
 		{name: "architecture inside the stem is untouched", include: "amd64_tables.h", architecture: ArchitectureARM64, expected: "amd64_tables.h"},
 		{name: "same architecture is unchanged", include: "offsets_amd64.h", architecture: ArchitectureAMD64, expected: "offsets_amd64.h"},
+		{name: "ppc64le suffix is rewritten to s390x", include: "offsets_ppc64le.h", architecture: ArchitectureS390X, expected: "offsets_s390x.h"},
+		{name: "ppc64x suffix is rewritten to ppc64", include: "offsets_ppc64x.h", architecture: ArchitecturePPC64, expected: "offsets_ppc64.h"},
+		{name: "ppc64 suffix is rewritten to ppc64le", include: "offsets_ppc64.h", architecture: ArchitecturePPC64LE, expected: "offsets_ppc64le.h"},
+		{name: "s390x suffix is rewritten to ppc64x", include: "offsets_s390x.h", architecture: ArchitecturePPC64X, expected: "offsets_ppc64x.h"},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -711,7 +722,7 @@ func TestGenerateFiles_GroupArchitecturesAndConstraints(t *testing.T) {
 			group.ArchBuildConstraint = testCase.overrides
 			writer := NewMemoryFileSystem()
 			architectures := []ArchitecturePort{newAMD64Arch(), newWASMArch(accept)}
-			require.NoError(t, GenerateFiles(writer, architectures, []FileGroup[ArchitecturePort]{group}, nil, nil))
+			require.NoError(t, GenerateFiles(t.Context(), writer, architectures, []FileGroup[ArchitecturePort]{group}, nil, nil))
 			require.Len(t, writer.Paths(), len(testCase.expectedFiles))
 			for name, constraint := range testCase.expectedFiles {
 				data, ok := writer.File(filepath.Join("out", name))
@@ -764,8 +775,8 @@ func TestGenerateFiles_HandlerFailuresStopGeneration(t *testing.T) {
 			t.Parallel()
 			groups := []FileGroup[ArchitecturePort]{portGroup(testCase.emit)}
 			architectures := []ArchitecturePort{newWASMArch(rejectCall)}
-			err := GenerateFiles(NewMemoryFileSystem(), architectures, groups, nil, nil)
-			_, validateErr := GenerateAndValidate(NewMemoryFileSystem(), architectures, groups, nil, nil)
+			err := GenerateFiles(t.Context(), NewMemoryFileSystem(), architectures, groups, nil, nil)
+			_, validateErr := GenerateAndValidate(t.Context(), NewMemoryFileSystem(), architectures, groups, nil, nil)
 			if testCase.wantErr == "" {
 				require.NoError(t, err)
 				return
@@ -775,6 +786,59 @@ func TestGenerateFiles_HandlerFailuresStopGeneration(t *testing.T) {
 			require.ErrorIs(t, err, testCase.wantIs)
 			require.ErrorContains(t, err, filepath.Join("out", "kernel_wasm.s"))
 			require.ErrorContains(t, validateErr, testCase.wantErr)
+		})
+	}
+}
+
+func TestGenerateFiles_CancellationDuringValidationStopsGeneration(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name          string
+		cancelHandler string
+	}{
+		{name: "cancelled during the first handler", cancelHandler: "first"},
+		{name: "cancelled during the last handler", cancelHandler: "last"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			cause := errors.New("generation abandoned")
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			var validated []string
+			cancelOnHandler := func(name string, _ string) error {
+				validated = append(validated, name)
+				if name != testCase.cancelHandler {
+					return nil
+				}
+				cancel(cause)
+				return context.Cause(ctx)
+			}
+			emitReturn := func(e *Emitter, _ ArchitecturePort) { e.Instruction("RET") }
+			group := FileGroup[ArchitecturePort]{
+				BaseName:  "kernel",
+				OutputDir: "out",
+				Handlers: []HandlerDefinition[ArchitecturePort]{
+					{Name: "first", Emit: emitReturn},
+					{Name: "last", Emit: emitReturn},
+				},
+			}
+			headerEmitted := false
+			header := HeaderFile{Name: "offsets.h", Dir: "out", Emit: func([]ArchitecturePort) string {
+				headerEmitted = true
+				return "#define A 1\n"
+			}}
+			writer := newMemWriter()
+			err := GenerateFiles(ctx, writer, []ArchitecturePort{newWASMArch(cancelOnHandler)},
+				[]FileGroup[ArchitecturePort]{group}, []HeaderFile{header}, nil)
+
+			require.ErrorIs(t, err, ErrCancelled)
+			require.ErrorIs(t, err, cause)
+			require.NotErrorIs(t, err, ErrHandlerValidation)
+			assert.Equal(t, testCase.cancelHandler, validated[len(validated)-1])
+			assert.False(t, headerEmitted, "header emitted after cancellation")
+			assert.Empty(t, writer.files)
 		})
 	}
 }
@@ -800,6 +864,12 @@ func TestGenerateFiles_ComposesTheBuildConstraint(t *testing.T) {
 		{name: "constraint cannot inject a line", constraint: "a\n#include \"evil.h\"", suffix: " && amd64", wantIs: ErrInvalidOption},
 		{name: "malformed override is rejected", constraint: "!safe", overrides: map[Architecture]string{ArchitectureAMD64: "(("}, suffix: " && amd64", wantIs: ErrInvalidOption},
 		{name: "adapter without a suffix leaves nothing to build on", constraint: "", suffix: "", wantIs: ErrInvalidOption},
+		{name: "or suffix with empty constraint drops outer parentheses", constraint: "", suffix: " && (ppc64 || ppc64le)", expected: "//go:build ppc64 || ppc64le"},
+		{name: "bare or suffix with empty constraint", constraint: "", suffix: " && ppc64 || ppc64le", expected: "//go:build ppc64 || ppc64le"},
+		{name: "bare or suffix with constraint is parenthesised", constraint: "!safe", suffix: " && ppc64 || ppc64le", expected: "//go:build !safe && (ppc64 || ppc64le)"},
+		{name: "parenthesised or suffix with constraint keeps single parentheses", constraint: "!safe", suffix: " && (ppc64 || ppc64le)", expected: "//go:build !safe && (ppc64 || ppc64le)"},
+		{name: "or constraint with or suffix parenthesises both", constraint: "a || b", suffix: " && ppc64 || ppc64le", expected: "//go:build (a || b) && (ppc64 || ppc64le)"},
+		{name: "malformed suffix with constraint is rejected", constraint: "!safe", suffix: " && ppc64 ||", wantIs: ErrInvalidOption},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -809,7 +879,7 @@ func TestGenerateFiles_ComposesTheBuildConstraint(t *testing.T) {
 			group.ArchBuildConstraint = testCase.overrides
 			architecture := &testArch{architecture: ArchitectureAMD64, constraint: testCase.suffix}
 			writer := NewMemoryFileSystem()
-			err := GenerateFiles(writer, []*testArch{architecture}, []FileGroup[*testArch]{group}, nil, nil)
+			err := GenerateFiles(t.Context(), writer, []*testArch{architecture}, []FileGroup[*testArch]{group}, nil, nil)
 			if testCase.wantIs != nil {
 				require.ErrorIs(t, err, testCase.wantIs)
 				assert.Empty(t, writer.Paths())
@@ -829,7 +899,7 @@ func TestGenerateAndValidate_ReportsDifferencesAtTheEndOfTheFile(t *testing.T) {
 	architectures := []*testArch{newAMD64Arch()}
 	groups := []FileGroup[*testArch]{minimalGroup("tail")}
 	generatedWriter := NewMemoryFileSystem()
-	require.NoError(t, GenerateFiles(generatedWriter, architectures, groups, nil, nil))
+	require.NoError(t, GenerateFiles(t.Context(), generatedWriter, architectures, groups, nil, nil))
 	path := filepath.Join("out", "tail_amd64.s")
 	generated, ok := generatedWriter.File(path)
 	require.True(t, ok)
@@ -861,8 +931,8 @@ func TestGenerateAndValidate_ReportsDifferencesAtTheEndOfTheFile(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			fileSystem := NewMemoryFileSystem()
-			require.NoError(t, fileSystem.WriteFile(path, []byte(testCase.onDisk)))
-			mismatches, err := GenerateAndValidate(fileSystem, architectures, groups, nil, nil)
+			require.NoError(t, fileSystem.WriteFile(t.Context(), path, []byte(testCase.onDisk)))
+			mismatches, err := GenerateAndValidate(t.Context(), fileSystem, architectures, groups, nil, nil)
 			require.NoError(t, err)
 			assert.Equal(t, testCase.expected, mismatches)
 		})
@@ -904,6 +974,22 @@ func TestGenerateFiles_RecoversPanicsAndEmitterErrors(t *testing.T) {
 			wantErr: "header comment function panicked: no header",
 		},
 		{
+			name: "handler comment function emitting a directive",
+			mutate: func(group *FileGroup[*testArch], _ *[]HeaderFile, _ *[]GoFile) {
+				group.Handlers[0].CommentFunction = func(Architecture) string { return "//go:build ignore" }
+			},
+			wantIs:  ErrInvalidOption,
+			wantErr: "comment function",
+		},
+		{
+			name: "header comment function emitting a directive",
+			mutate: func(group *FileGroup[*testArch], _ *[]HeaderFile, _ *[]GoFile) {
+				group.HeaderCommentFunction = func(Architecture) string { return "  //+build ignore" }
+			},
+			wantIs:  ErrInvalidOption,
+			wantErr: "header comment function",
+		},
+		{
 			name: "header emit panic",
 			mutate: func(_ *FileGroup[*testArch], headers *[]HeaderFile, _ *[]GoFile) {
 				*headers = []HeaderFile{{Name: "h.h", Dir: "out", Emit: func([]ArchitecturePort) string { panic("header") }}}
@@ -936,7 +1022,7 @@ func TestGenerateFiles_RecoversPanicsAndEmitterErrors(t *testing.T) {
 			var goFiles []GoFile
 			testCase.mutate(&group, &headers, &goFiles)
 			writer := NewMemoryFileSystem()
-			err := GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, headers, goFiles)
+			err := GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, headers, goFiles)
 			require.ErrorIs(t, err, testCase.wantIs)
 			assert.ErrorContains(t, err, testCase.wantErr)
 			assert.Empty(t, writer.Paths())
@@ -950,7 +1036,7 @@ func TestGenerateFiles_EmitWithErrorWritesItsContent(t *testing.T) {
 	header := HeaderFile{Name: "h.h", Dir: "out", EmitWithError: func([]ArchitecturePort) (string, error) { return "#define B 2\n", nil }}
 	goFile := GoFile{Name: "g.go", Dir: "out", EmitWithError: func([]ArchitecturePort) (string, error) { return "package out\n", nil }}
 	writer := NewMemoryFileSystem()
-	require.NoError(t, GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{minimalGroup("x")}, []HeaderFile{header}, []GoFile{goFile}))
+	require.NoError(t, GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{minimalGroup("x")}, []HeaderFile{header}, []GoFile{goFile}))
 	data, ok := writer.File(filepath.Join("out", "h.h"))
 	require.True(t, ok)
 	assert.Equal(t, "#define B 2\n", string(data))
@@ -994,7 +1080,7 @@ func TestGenerateFiles_PreambleAndCommentSpacing(t *testing.T) {
 			group.Includes = testCase.includes
 			group.Handlers[0].Comment = testCase.comment
 			writer := NewMemoryFileSystem()
-			require.NoError(t, GenerateFiles(writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil))
+			require.NoError(t, GenerateFiles(t.Context(), writer, []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil))
 			data, ok := writer.File(filepath.Join("out", "spacing_amd64.s"))
 			require.True(t, ok)
 			assert.Equal(t, testCase.expected, string(data))
@@ -1010,4 +1096,143 @@ func TestEmitHelpersRejectMissingFunctions(t *testing.T) {
 
 	handler := HandlerDefinition[*testArch]{Name: "bare"}
 	require.ErrorIs(t, emitHandlerBody(NewEmitter(), handler, newAMD64Arch()), ErrMissingEmit)
+}
+
+func TestRenderWriteValidatePipelineAndMismatchString(t *testing.T) {
+	t.Parallel()
+
+	group := minimalGroup("kernel")
+	files, err := RenderFiles(t.Context(), []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+
+	fileSystem := NewMemoryFileSystem()
+	mismatches, err := ValidateFiles(t.Context(), fileSystem, files)
+	require.NoError(t, err)
+	require.Len(t, mismatches, 1)
+	assert.Contains(t, mismatches[0].String(), "kernel_amd64.s:1:")
+
+	require.NoError(t, WriteFiles(t.Context(), fileSystem, files))
+	mismatches, err = ValidateFiles(t.Context(), fileSystem, files)
+	require.NoError(t, err)
+	assert.Empty(t, mismatches)
+
+	require.ErrorIs(t, WriteFiles(t.Context(), nil, files), ErrInvalidOption)
+	_, err = ValidateFiles(t.Context(), nil, files)
+	require.ErrorIs(t, err, ErrInvalidOption)
+
+	duplicated := []RenderedFile{files[0], files[0]}
+	require.ErrorIs(t, WriteFiles(t.Context(), fileSystem, duplicated), ErrDuplicateOutput)
+	_, err = ValidateFiles(t.Context(), fileSystem, duplicated)
+	require.ErrorIs(t, err, ErrDuplicateOutput)
+}
+
+func TestHandlerEmitterResetIsIsolatedPerHandler(t *testing.T) {
+	t.Parallel()
+
+	group := FileGroup[*testArch]{
+		BaseName:  "isolated",
+		OutputDir: "out",
+		Handlers: []HandlerDefinition[*testArch]{
+			{Name: "first", Emit: func(e *Emitter, _ *testArch) { e.Instruction("RET") }},
+			{Name: "second", Emit: func(e *Emitter, _ *testArch) {
+				e.Instruction("NOP")
+				e.Reset()
+				e.Instruction("RET")
+			}},
+		},
+	}
+	files, err := RenderFiles(t.Context(), []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{group}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	text := string(files[0].Data)
+	assert.Contains(t, text, "TEXT \xc2\xb7first(SB), $0\n\tRET\n")
+	assert.Contains(t, text, "TEXT \xc2\xb7second(SB), $0\n\tRET\n")
+	assert.NotContains(t, text, "NOP")
+}
+
+func TestComposeBuildDirectiveNormalisesAndRejectsBadSuffixes(t *testing.T) {
+	t.Parallel()
+
+	directive, err := composeBuildDirective("!safe", "amd64")
+	require.NoError(t, err)
+	assert.Equal(t, "//go:build !safe && amd64", directive)
+
+	directive, err = composeBuildDirective("a || b", "ppc64 || ppc64le")
+	require.NoError(t, err)
+	assert.Equal(t, "//go:build (a || b) && (ppc64 || ppc64le)", directive)
+
+	_, err = composeBuildDirective("!safe", "")
+	require.ErrorIs(t, err, ErrInvalidOption)
+
+	_, err = composeBuildDirective("!safe\n//bad", " && amd64")
+	require.ErrorIs(t, err, ErrInvalidOption)
+
+	_, err = composeBuildDirective("", " && amd64\r")
+	require.ErrorIs(t, err, ErrInvalidOption)
+}
+
+func TestHeaderEmittersReceiveIsolatedArchitecturePortSlices(t *testing.T) {
+	t.Parallel()
+
+	headers := []HeaderFile{
+		{
+			Name: "first.h",
+			Dir:  "out",
+			Emit: func(ports []ArchitecturePort) string {
+				ports[0] = nil
+				return "// first\n"
+			},
+		},
+		{
+			Name: "second.h",
+			Dir:  "out",
+			Emit: func(ports []ArchitecturePort) string {
+				if ports[0] == nil {
+					return "CORRUPTED"
+				}
+				return "// " + string(ports[0].Arch()) + "\n"
+			},
+		},
+	}
+	files, err := RenderFiles(t.Context(), []*testArch{newAMD64Arch()}, nil, headers, nil)
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	assert.Equal(t, "// amd64\n", string(files[1].Data))
+}
+
+func TestGenerateFiles_ValidatorPanicIsAValidationFailure(t *testing.T) {
+	t.Parallel()
+
+	panicking := newWASMArch(func(string, string) error { panic("validator broke") })
+	group := portGroup(func(e *Emitter, _ ArchitecturePort) { e.Instruction("RET") })
+	writer := NewMemoryFileSystem()
+
+	err := GenerateFiles(t.Context(), writer, []ArchitecturePort{panicking}, []FileGroup[ArchitecturePort]{group}, nil, nil)
+
+	require.ErrorIs(t, err, ErrHandlerValidation)
+	require.NotErrorIs(t, err, ErrHandlerEmission)
+	assert.ErrorContains(t, err, "validator panicked on handler")
+	assert.ErrorContains(t, err, "validator broke")
+	assert.Empty(t, writer.Paths())
+}
+
+func TestWriteAndValidateFilesStopWhenTheContextEnds(t *testing.T) {
+	t.Parallel()
+
+	files, err := RenderFiles(t.Context(), []*testArch{newAMD64Arch()}, []FileGroup[*testArch]{minimalGroup("kernel")}, nil, nil)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cause := errors.New("stopped")
+	cancel(cause)
+	fileSystem := NewMemoryFileSystem()
+
+	err = WriteFiles(ctx, fileSystem, files)
+	require.ErrorIs(t, err, ErrCancelled)
+	require.ErrorIs(t, err, cause)
+	assert.Empty(t, fileSystem.Paths())
+
+	_, err = ValidateFiles(ctx, fileSystem, files)
+	require.ErrorIs(t, err, ErrCancelled)
+	require.ErrorIs(t, err, cause)
 }

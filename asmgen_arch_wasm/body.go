@@ -83,7 +83,7 @@ func (b *Body) Op(mnemonic string, operands ...string) {
 		b.emitter.Instruction(indent, mnemonic)
 		return
 	}
-	b.emitter.Instruction(indent, mnemonic, " ", strings.Join(operands, ", "))
+	b.emitter.Instruction(indent, mnemonic, " ", strings.Join(operands, asmgen.OperandSeparator))
 }
 
 // Block emits a Block scope around contents.
@@ -91,6 +91,10 @@ func (b *Body) Op(mnemonic string, operands ...string) {
 // Takes label (string) which names the scope whose branches continue after the block.
 // Takes contents (func()) which emits the block's instructions.
 func (b *Body) Block(label string, contents func()) {
+	if contents == nil {
+		b.emitter.Fail("Block %q requires a non-nil contents callback", label)
+		return
+	}
 	b.open(asmwasm.Block, scope{label: label, kind: scopeBlock}, contents)
 	b.Op(asmwasm.End)
 }
@@ -100,6 +104,10 @@ func (b *Body) Block(label string, contents func()) {
 // Takes label (string) which names the scope whose branches restart the loop.
 // Takes contents (func()) which emits the loop's instructions.
 func (b *Body) Loop(label string, contents func()) {
+	if contents == nil {
+		b.emitter.Fail("Loop %q requires a non-nil contents callback", label)
+		return
+	}
 	b.open(asmwasm.Loop, scope{label: label, kind: scopeLoop}, contents)
 	b.Op(asmwasm.End)
 }
@@ -109,6 +117,10 @@ func (b *Body) Loop(label string, contents func()) {
 // Takes label (string) which names the scope for Br and BrIf, or empty for none.
 // Takes contents (func()) which emits the instructions run when the condition holds.
 func (b *Body) If(label string, contents func()) {
+	if contents == nil {
+		b.emitter.Fail("If %q requires a non-nil contents callback", label)
+		return
+	}
 	b.open(asmwasm.If, scope{label: label, kind: scopeIf}, contents)
 	b.Op(asmwasm.End)
 }
@@ -119,6 +131,10 @@ func (b *Body) If(label string, contents func()) {
 // Takes then (func()) which emits the instructions run when the condition holds.
 // Takes otherwise (func()) which emits the instructions run when it does not.
 func (b *Body) IfElse(label string, then func(), otherwise func()) {
+	if then == nil || otherwise == nil {
+		b.emitter.Fail("IfElse %q requires non-nil then and otherwise callbacks", label)
+		return
+	}
 	b.open(asmwasm.If, scope{label: label, kind: scopeIf}, then)
 	b.scopes = append(b.scopes, scope{label: label, kind: scopeIf})
 	b.emitter.Instruction(strings.Repeat("\t", len(b.scopes)-1), asmwasm.Else)
@@ -183,9 +199,9 @@ func (b *Body) Return() {
 
 // LoadArgument pushes an ABI0 argument slot onto the wasm stack.
 //
-// Word slots push an i64. Word32, Word16, Int16, Byte and Int8 slots push an i32. Byte
-// and Word16 loads zero-extend, while Int8 and Int16 loads sign-extend. Float slots push
-// an f32 or f64.
+// Word slots push an i64. Word32, Int32, Word16, Int16, Byte and Int8 slots push an i32.
+// Byte and Word16 loads zero-extend, while Int8 and Int16 loads sign-extend. Float slots
+// push an f32 or f64.
 //
 // Takes signature (asmgen.Signature) which is the function's frame layout.
 // Takes name (string) which is the slot name, such as "a_base".
@@ -207,6 +223,10 @@ func (b *Body) LoadArgument(signature asmgen.Signature, name string) {
 // Takes name (string) which is the slot name, such as "ret".
 // Takes value (func()) which pushes exactly one value of the slot's type.
 func (b *Body) StoreResult(signature asmgen.Signature, name string, value func()) {
+	if value == nil {
+		b.emitter.Fail("storing result %q requires a non-nil value callback", name)
+		return
+	}
 	slot, err := signature.Slot(name)
 	if err != nil {
 		b.emitter.Fail("storing result: %w", err)
@@ -286,7 +306,7 @@ func scopeMnemonic(kind scopeKind) string {
 // Returns string which is the load mnemonic.
 func loadMnemonic(kind asmgen.ParameterKind) string {
 	switch kind {
-	case asmgen.ParameterWord32:
+	case asmgen.ParameterWord32, asmgen.ParameterInt32:
 		return asmwasm.I32Load
 	case asmgen.ParameterByte:
 		return asmwasm.I32Load8U
@@ -313,7 +333,7 @@ func loadMnemonic(kind asmgen.ParameterKind) string {
 // Returns string which is the store mnemonic.
 func storeMnemonic(kind asmgen.ParameterKind) string {
 	switch kind {
-	case asmgen.ParameterWord32:
+	case asmgen.ParameterWord32, asmgen.ParameterInt32:
 		return asmwasm.I32Store
 	case asmgen.ParameterByte, asmgen.ParameterInt8:
 		return asmwasm.I32Store8

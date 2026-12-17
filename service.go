@@ -20,6 +20,7 @@ package asmgen
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/build/constraint"
@@ -64,88 +65,140 @@ type Mismatch struct {
 	Line int
 }
 
-// generatedFile is one fully generated output file waiting to be written or compared.
-type generatedFile struct {
-	// path is the output path relative to the project root.
-	path string
+// RenderedFile is one fully generated output file ready to inspect, write or validate.
+type RenderedFile struct {
+	// Path is the output path relative to the project root.
+	Path string
 
-	// data is the complete file content.
-	data []byte
+	// Data is the complete generated file content.
+	Data []byte
 }
 
-// GenerateFiles generates all .s, .h and (optionally) .go files for the given file groups
-// and target architectures, then writes them via the provided writer.
+// String formats the mismatch for human-readable CI diagnostics.
 //
-// Every file is generated before any is written, so a failing handler leaves the files on
-// disk untouched.
+// Returns string which describes the file, line, on-disk line and generated line.
+func (m Mismatch) String() string {
+	return fmt.Sprintf("%s:%d: on disk %q, generated %q", m.File, m.Line, m.OnDisk, m.Generated)
+}
+
+// RenderFiles validates the inputs and renders assembly, headers and Go files in memory.
 //
-// Takes writer (FileSystemWriterPort) which writes the generated files.
+// Input and option errors take precedence over cancellation. Rendering collects failures
+// across files. Cancellation detected during assembly or before header generation
+// discards earlier rendering failures.
+//
 // Takes architectures ([]A) which lists the target architectures.
-// Takes groups ([]FileGroup[A]) which defines the handler file groups.
-// Takes headers ([]HeaderFile) which defines the header files to generate.
-// Takes goFiles ([]GoFile) which defines the Go source files to generate alongside the
-// .s/.h outputs. Pass nil to skip Go-file generation.
-// Takes options (...Option) which configure the generated-file header. Pass the same
-// options to GenerateAndValidate so validation compares against byte-identical output.
+// Takes groups ([]FileGroup[A]) which lists the assembly file groups.
+// Takes headers ([]HeaderFile) which lists the headers to render.
+// Takes goFiles ([]GoFile) which lists optional Go source files.
+// Takes options (...Option) which configure the generated file header.
 //
-// Returns error when the inputs are invalid, generation fails or a file write fails.
-func GenerateFiles[A ArchitecturePort](
-	writer FileSystemWriterPort,
+// Returns []RenderedFile which lists the outputs in generation order or is nil on error.
+// Returns error which joins input or rendering failures or wraps ErrCancelled and the
+// context's cause.
+func RenderFiles[A ArchitecturePort](
+	ctx context.Context,
 	architectures []A,
 	groups []FileGroup[A],
 	headers []HeaderFile,
 	goFiles []GoFile,
 	options ...Option,
-) error {
+) ([]RenderedFile, error) {
+	config, configErr := newGenerateConfig(options)
+	targets, validationErr := validateAndResolveGeneration(architectures, groups, headers, goFiles)
+	if err := errors.Join(configErr, validationErr); err != nil {
+		return nil, err
+	}
+	files, assemblyErr := generateAssemblyFiles(ctx, architectures, targets, groups, config)
+	if errors.Is(assemblyErr, ErrCancelled) {
+		return nil, assemblyErr
+	}
+	if ctx.Err() != nil {
+		return nil, cancelledError(ctx)
+	}
+	var failures []error
+	if assemblyErr != nil {
+		failures = append(failures, assemblyErr)
+	}
+	architecturePorts := toArchitecturePorts(architectures)
+	for _, header := range headers {
+		outputPath := filepath.Join(header.Dir, header.Name)
+		data, err := emitGeneratedFile(header.Emit, header.EmitWithError, slices.Clone(architecturePorts))
+		if err != nil {
+			failures = append(failures, fmt.Errorf("generating header %s: %w", outputPath, err))
+			continue
+		}
+		files = append(files, RenderedFile{Path: outputPath, Data: data})
+	}
+	for _, goFile := range goFiles {
+		outputPath := filepath.Join(goFile.Dir, goFile.Name)
+		data, err := emitGeneratedFile(goFile.Emit, goFile.EmitWithError, slices.Clone(architecturePorts))
+		if err != nil {
+			failures = append(failures, fmt.Errorf("generating Go file %s: %w", outputPath, err))
+			continue
+		}
+		files = append(files, RenderedFile{Path: outputPath, Data: data})
+	}
+	if len(failures) > 0 {
+		return nil, errors.Join(failures...)
+	}
+	return files, nil
+}
+
+// WriteFiles writes rendered files in order.
+//
+// A nil writer or duplicate cleaned path fails before the first write. A later failure
+// leaves earlier writes in place.
+//
+// Takes writer (FileSystemWriterPort) which writes each rendered file.
+// Takes files ([]RenderedFile) which are the files to write.
+//
+// Returns error which reports invalid input, the first write failure or cancellation
+// wrapping ErrCancelled and the context's cause.
+func WriteFiles(ctx context.Context, writer FileSystemWriterPort, files []RenderedFile) error {
 	if writer == nil {
 		return fmt.Errorf("%w: writer is nil", ErrInvalidOption)
 	}
-	files, err := prepareFiles(architectures, groups, headers, goFiles, options)
-	if err != nil {
+	if err := checkDuplicateRenderedPaths(files); err != nil {
 		return err
 	}
 	for _, file := range files {
-		if err := writer.WriteFile(file.path, file.data); err != nil {
-			return fmt.Errorf("writing %s: %w", file.path, err)
+		if ctx.Err() != nil {
+			return cancelledError(ctx)
+		}
+		if err := writer.WriteFile(ctx, file.Path, file.Data); err != nil {
+			return fmt.Errorf("writing %s: %w", file.Path, err)
 		}
 	}
 	return nil
 }
 
-// GenerateAndValidate generates all files into memory and compares each against the
-// existing file read through reader.
+// ValidateFiles compares rendered files with existing files in order.
 //
-// Takes reader (FileSystemReaderPort) which reads the existing files.
-// Takes architectures ([]A) which lists the target architectures.
-// Takes groups ([]FileGroup[A]) which defines the handler file groups.
-// Takes headers ([]HeaderFile) which defines the header files to validate.
-// Takes goFiles ([]GoFile) which defines the generated Go source files to validate. Pass
-// nil to skip Go-file validation.
-// Takes options (...Option) which configure the generated-file header. Pass the same
-// options used with GenerateFiles so validation compares against byte-identical output.
+// A nil reader or duplicate cleaned path fails before the first read. A missing file
+// counts as a mismatch.
 //
-// Returns []Mismatch which lists the first difference in every differing file.
-// Returns error when the inputs are invalid, generation fails or a file cannot be read.
-func GenerateAndValidate[A ArchitecturePort](
-	reader FileSystemReaderPort,
-	architectures []A,
-	groups []FileGroup[A],
-	headers []HeaderFile,
-	goFiles []GoFile,
-	options ...Option,
-) ([]Mismatch, error) {
+// Takes reader (FileSystemReaderPort) which reads existing files.
+// Takes files ([]RenderedFile) which are the expected generated files.
+//
+// Returns []Mismatch which records the first difference per file or is nil on error.
+// Returns error which reports invalid input, the first read failure or cancellation
+// wrapping ErrCancelled and the context's cause.
+func ValidateFiles(ctx context.Context, reader FileSystemReaderPort, files []RenderedFile) ([]Mismatch, error) {
 	if reader == nil {
 		return nil, fmt.Errorf("%w: reader is nil", ErrInvalidOption)
 	}
-	files, err := prepareFiles(architectures, groups, headers, goFiles, options)
-	if err != nil {
+	if err := checkDuplicateRenderedPaths(files); err != nil {
 		return nil, err
 	}
 	var mismatches []Mismatch
 	for _, file := range files {
-		mismatch, err := compareWithExisting(reader, file.path, file.data)
+		if ctx.Err() != nil {
+			return nil, cancelledError(ctx)
+		}
+		mismatch, err := compareWithExisting(ctx, reader, file.Path, file.Data)
 		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", file.path, err)
+			return nil, fmt.Errorf("reading %s: %w", file.Path, err)
 		}
 		if mismatch != nil {
 			mismatches = append(mismatches, *mismatch)
@@ -154,85 +207,102 @@ func GenerateAndValidate[A ArchitecturePort](
 	return mismatches, nil
 }
 
-// prepareFiles validates the generation inputs and generates every output file.
+// GenerateFiles renders all files before writing any output.
 //
+// Rendering failures leave existing files untouched. A write failure can leave earlier
+// files updated.
+//
+// Takes writer (FileSystemWriterPort) which writes the generated files.
 // Takes architectures ([]A) which lists the target architectures.
-// Takes groups ([]FileGroup[A]) which defines the handler file groups.
-// Takes headers ([]HeaderFile) which defines the header files.
-// Takes goFiles ([]GoFile) which defines the Go source files.
-// Takes options ([]Option) which configure the generated-file header.
+// Takes groups ([]FileGroup[A]) which lists the assembly file groups.
+// Takes headers ([]HeaderFile) which lists the headers to render.
+// Takes goFiles ([]GoFile) which lists optional Go source files.
+// Takes options (...Option) which configure the generated file header.
 //
-// Returns []generatedFile which holds every output in generation order.
-// Returns error when the inputs are invalid or any file fails to generate.
-func prepareFiles[A ArchitecturePort](
+// Returns error which reports invalid inputs, rendering or write failures, or
+// cancellation wrapping ErrCancelled and the context's cause.
+func GenerateFiles[A ArchitecturePort](
+	ctx context.Context,
+	writer FileSystemWriterPort,
 	architectures []A,
 	groups []FileGroup[A],
 	headers []HeaderFile,
 	goFiles []GoFile,
-	options []Option,
-) ([]generatedFile, error) {
-	if err := validateGeneration(architectures, groups, headers, goFiles); err != nil {
-		return nil, err
+	options ...Option,
+) error {
+	files, err := RenderFiles(ctx, architectures, groups, headers, goFiles, options...)
+	if err != nil {
+		return err
 	}
-	config := newGenerateConfig(options)
-	files, err := generateAssemblyFiles(architectures, groups, config)
+	return WriteFiles(ctx, writer, files)
+}
+
+// GenerateAndValidate renders the files in memory and compares them with existing files.
+//
+// Use the same options as GenerateFiles. Missing files count as mismatches.
+//
+// Takes reader (FileSystemReaderPort) which reads the existing files.
+// Takes architectures ([]A) which lists the target architectures.
+// Takes groups ([]FileGroup[A]) which lists the assembly file groups.
+// Takes headers ([]HeaderFile) which lists the headers to render.
+// Takes goFiles ([]GoFile) which lists optional Go source files.
+// Takes options (...Option) which configure the generated file header.
+//
+// Returns []Mismatch which records the first difference per file or is nil on error.
+// Returns error which reports invalid inputs, rendering or read failures, or cancellation
+// wrapping ErrCancelled and the context's cause.
+func GenerateAndValidate[A ArchitecturePort](
+	ctx context.Context,
+	reader FileSystemReaderPort,
+	architectures []A,
+	groups []FileGroup[A],
+	headers []HeaderFile,
+	goFiles []GoFile,
+	options ...Option,
+) ([]Mismatch, error) {
+	files, err := RenderFiles(ctx, architectures, groups, headers, goFiles, options...)
 	if err != nil {
 		return nil, err
 	}
-	architecturePorts := toArchitecturePorts(architectures)
-	var failures []error
-	for _, header := range headers {
-		outputPath := filepath.Join(header.Dir, header.Name)
-		data, err := emitGeneratedFile(header.Emit, header.EmitWithError, architecturePorts)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("generating header %s: %w", outputPath, err))
-			continue
-		}
-		files = append(files, generatedFile{path: outputPath, data: data})
-	}
-	for _, goFile := range goFiles {
-		outputPath := filepath.Join(goFile.Dir, goFile.Name)
-		data, err := emitGeneratedFile(goFile.Emit, goFile.EmitWithError, architecturePorts)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("generating Go file %s: %w", outputPath, err))
-			continue
-		}
-		files = append(files, generatedFile{path: outputPath, data: data})
-	}
-	if len(failures) > 0 {
-		return nil, errors.Join(failures...)
-	}
-	return files, nil
+	return ValidateFiles(ctx, reader, files)
 }
 
 // generateAssemblyFiles generates the .s file of every group for every architecture the
 // group targets, reporting every failing file rather than only the first.
 //
 // Takes architectures ([]A) which lists the target architectures.
+// Takes targets ([]resolvedTarget) which holds the resolved metadata per architecture.
 // Takes groups ([]FileGroup[A]) which defines the handler file groups.
 // Takes config (generateConfig) which is the resolved header configuration.
 //
-// Returns []generatedFile which holds the generated assembly files.
-// Returns error which joins the failure of every file that could not be generated.
+// Returns []RenderedFile which holds the generated assembly files.
+// Returns error which joins the failure of every file that could not be generated, or
+// wraps ErrCancelled alone when ctx ends first.
 func generateAssemblyFiles[A ArchitecturePort](
+	ctx context.Context,
 	architectures []A,
+	targets []resolvedTarget,
 	groups []FileGroup[A],
 	config generateConfig,
-) ([]generatedFile, error) {
-	var files []generatedFile
+) ([]RenderedFile, error) {
+	var files []RenderedFile
 	var failures []error
 	for _, group := range groups {
-		for _, architecture := range architectures {
-			if !targetsArchitecture(group.Architectures, architecture.Arch()) {
+		for index, architecture := range architectures {
+			target := targets[index]
+			if !targetsArchitecture(group.Architectures, target.identifier) {
 				continue
 			}
-			outputPath := assemblyPath(group, architecture.Arch())
-			data, err := generateFileGroup(group, architecture, config)
+			outputPath := assemblyPath(group, target.identifier)
+			data, err := generateFileGroup(ctx, group, architecture, target, config)
+			if errors.Is(err, ErrCancelled) {
+				return nil, err
+			}
 			if err != nil {
 				failures = append(failures, fmt.Errorf("generating %s: %w", outputPath, err))
 				continue
 			}
-			files = append(files, generatedFile{path: outputPath, data: data})
+			files = append(files, RenderedFile{Path: outputPath, Data: data})
 		}
 	}
 	if len(failures) > 0 {
@@ -259,19 +329,27 @@ func toArchitecturePorts[A ArchitecturePort](architectures []A) []ArchitecturePo
 // architecture.
 //
 // Takes group (FileGroup[A]) which defines the handler file group to generate.
-// Takes architecture (A) which specifies the target architecture.
+// Takes architecture (A) which specifies the target architecture adapter.
+// Takes target (resolvedTarget) which holds the resolved architecture metadata.
 // Takes config (generateConfig) which supplies the generated-code marker and optional
 // header.
 //
 // Returns []byte which contains the assembled file content.
-// Returns error when a handler records a failure or fails the adapter's validation.
-func generateFileGroup[A ArchitecturePort](group FileGroup[A], architecture A, config generateConfig) ([]byte, error) {
+// Returns error when a handler records a failure or fails the adapter's validation, or
+// wrapping ErrCancelled when ctx ends first.
+func generateFileGroup[A ArchitecturePort](
+	ctx context.Context,
+	group FileGroup[A],
+	architecture A,
+	target resolvedTarget,
+	config generateConfig,
+) ([]byte, error) {
 	emitter := NewEmitter()
-	if err := emitFilePreamble(emitter, group, architecture, config); err != nil {
+	if err := emitFilePreamble(emitter, group, target, config); err != nil {
 		return nil, err
 	}
 
-	headerComment, err := groupHeaderComment(group, architecture.Arch())
+	headerComment, err := groupHeaderComment(group, target.identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -282,13 +360,16 @@ func generateFileGroup[A ArchitecturePort](group FileGroup[A], architecture A, c
 	var failures []error
 	emitted := false
 	for _, handler := range group.Handlers {
-		if !targetsArchitecture(handler.Architectures, architecture.Arch()) {
+		if !targetsArchitecture(handler.Architectures, target.identifier) {
 			continue
 		}
 		if emitted || headerComment != "" {
 			emitter.Blank()
 		}
-		if err := guardHandler(emitter, handler, architecture); err != nil {
+		if err := guardHandler(ctx, emitter, handler, architecture, target.identifier); err != nil {
+			if errors.Is(err, ErrCancelled) {
+				return nil, err
+			}
 			failures = append(failures, fmt.Errorf("handler %s: %w", handler.Name, err))
 		}
 		emitted = true
@@ -297,7 +378,7 @@ func generateFileGroup[A ArchitecturePort](group FileGroup[A], architecture A, c
 	if len(failures) > 0 {
 		return nil, errors.Join(failures...)
 	}
-	return emitter.Bytes(), nil
+	return slices.Clone(emitter.Bytes()), nil
 }
 
 // emitFilePreamble writes the generated-code marker, optional file header, build
@@ -305,17 +386,19 @@ func generateFileGroup[A ArchitecturePort](group FileGroup[A], architecture A, c
 //
 // Takes emitter (*Emitter) which receives the preamble.
 // Takes group (FileGroup[A]) which supplies the constraint and includes.
-// Takes architecture (A) which specifies the target architecture.
+// Takes target (resolvedTarget) which holds the resolved architecture metadata.
 // Takes config (generateConfig) which supplies the marker tool name and file header.
 //
 // Returns error which wraps ErrInvalidOption when the composed build constraint does not
 // parse.
-func emitFilePreamble[A ArchitecturePort](emitter *Emitter, group FileGroup[A], architecture A, config generateConfig) error {
-	constraintText := group.BuildConstraint
-	if override, ok := group.ArchBuildConstraint[architecture.Arch()]; ok {
-		constraintText = override
-	}
-	directive, err := composeBuildDirective(constraintText, architecture.BuildConstraint())
+func emitFilePreamble[A ArchitecturePort](
+	emitter *Emitter,
+	group FileGroup[A],
+	target resolvedTarget,
+	config generateConfig,
+) error {
+	constraintText := effectiveBuildConstraint(group, target.identifier)
+	directive, err := composeBuildDirective(constraintText, target.buildConstraint)
 	if err != nil {
 		return err
 	}
@@ -333,32 +416,48 @@ func emitFilePreamble[A ArchitecturePort](emitter *Emitter, group FileGroup[A], 
 		return nil
 	}
 	for _, include := range group.Includes {
-		emitter.Line("#include \"" + resolveArchInclude(include, architecture.Arch()) + "\"")
+		emitter.Line("#include \"" + resolveArchInclude(include, target.identifier) + "\"")
 	}
 	emitter.Blank()
 	return nil
 }
 
-// generateHandler emits a single TEXT block for the given handler definition.
+// generateHandler emits one TEXT block and validates its body when the adapter supports
+// validation.
 //
-// Takes emitter (*Emitter) which receives the generated assembly.
+// A separate emitter keeps handler resets from discarding earlier output.
+//
+// Takes fileEmitter (*Emitter) which receives the header before validation and the body
+// on success.
 // Takes handler (HandlerDefinition[A]) which defines the handler to emit.
-// Takes architecture (A) which specifies the target architecture.
+// Takes architecture (A) which specifies the target architecture adapter.
+// Takes identifier (Architecture) which is the resolved architecture identifier.
 //
-// Returns error when the handler records a failure on the emitter, when its Emit or
-// CommentFunction panics or, for an adapter that implements HandlerValidator, when its
-// body fails validation.
-func generateHandler[A ArchitecturePort](emitter *Emitter, handler HandlerDefinition[A], architecture A) error {
+// Returns error which reports invalid comments, emission or validation failures, or
+// cancellation wrapping ErrCancelled and the context's cause.
+func generateHandler[A ArchitecturePort](
+	ctx context.Context,
+	fileEmitter *Emitter,
+	handler HandlerDefinition[A],
+	architecture A,
+	identifier Architecture,
+) error {
+	if ctx.Err() != nil {
+		return cancelledError(ctx)
+	}
 	comment := handler.Comment
 	if handler.CommentFunction != nil {
-		comment = handler.CommentFunction(architecture.Arch())
+		comment = handler.CommentFunction(identifier)
+		if err := validateCommentText(comment); err != nil {
+			return fmt.Errorf("comment function: %w", err)
+		}
 	}
 	if comment != "" {
-		emitter.Comment(comment)
+		fileEmitter.Comment(comment)
 	}
 
 	frameSize := handler.FrameSize
-	if override, ok := handler.ArchFrameSize[architecture.Arch()]; ok {
+	if override, ok := handler.ArchFrameSize[identifier]; ok {
 		frameSize = override
 	}
 	if frameSize == "" {
@@ -366,7 +465,7 @@ func generateHandler[A ArchitecturePort](emitter *Emitter, handler HandlerDefini
 	}
 
 	flagsValue := handler.Flags
-	if override, ok := handler.ArchFlags[architecture.Arch()]; ok {
+	if override, ok := handler.ArchFlags[identifier]; ok {
 		flagsValue = override
 	}
 	flags := ", "
@@ -374,21 +473,46 @@ func generateHandler[A ArchitecturePort](emitter *Emitter, handler HandlerDefini
 		flags = ", " + flagsValue + ", "
 	}
 
-	emitter.Line("TEXT \xc2\xb7" + handler.Name + "(SB)" + flags + frameSize)
+	fileEmitter.Line("TEXT \xc2\xb7" + handler.Name + "(SB)" + flags + frameSize)
 
-	bodyStart := emitter.Len()
-	failuresBefore := len(emitter.failures)
-	if err := emitHandlerBody(emitter, handler, architecture); err != nil {
+	handlerEmitter := NewEmitter()
+	if err := emitHandlerBody(handlerEmitter, handler, architecture); err != nil {
 		return err
 	}
-	if len(emitter.failures) > failuresBefore {
-		return errors.Join(emitter.failures[failuresBefore:]...)
+	if err := handlerEmitter.Err(); err != nil {
+		return err
 	}
+	bodyText := handlerEmitter.String()
+	fileEmitter.Raw(bodyText)
+
 	validator, ok := any(architecture).(HandlerValidator)
 	if !ok {
 		return nil
 	}
-	err := validator.ValidateHandler(handler.Name, string(emitter.Bytes()[bodyStart:]))
+	return validateHandlerBody(ctx, validator, handler.Name, bodyText)
+}
+
+// validateHandlerBody checks the emitted body and recovers validator panics.
+//
+// Cancellation takes precedence over an error returned by the validator. A panic always
+// reports a validation failure.
+//
+// Takes validator (HandlerValidator) which checks the body.
+// Takes name (string) which is the handler name.
+// Takes body (string) which is the emitted handler text.
+//
+// Returns error which wraps ErrHandlerValidation for failures and panics or ErrCancelled
+// and the context's cause for cancellation.
+func validateHandlerBody(ctx context.Context, validator HandlerValidator, name string, body string) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("%w: validator panicked on handler %s: %v", ErrHandlerValidation, name, recovered)
+		}
+	}()
+	err = validator.ValidateHandler(ctx, name, body)
+	if ctx.Err() != nil {
+		return cancelledError(ctx)
+	}
 	if err != nil && !errors.Is(err, ErrHandlerValidation) {
 		return fmt.Errorf("%w: %w", ErrHandlerValidation, err)
 	}
@@ -439,6 +563,22 @@ func resolveArchInclude(include string, architecture Architecture) string {
 	return include
 }
 
+// checkDuplicateRenderedPaths verifies that no two rendered files target the same cleaned
+// output path.
+//
+// Takes files ([]RenderedFile) which are the candidate output files.
+//
+// Returns error which wraps ErrDuplicateOutput when a path repeats.
+func checkDuplicateRenderedPaths(files []RenderedFile) error {
+	outputs := make(outputRegistry, len(files))
+	for index, file := range files {
+		if err := outputs.claim(file.Path, fmt.Sprintf("rendered file %d", index)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // compareWithExisting reads the file at filePath and compares it with the generated
 // content.
 //
@@ -449,8 +589,8 @@ func resolveArchInclude(include string, architecture Architecture) string {
 // Returns *Mismatch which describes the first difference found, or nil if the files match
 // byte for byte.
 // Returns error when the file exists but cannot be read.
-func compareWithExisting(reader FileSystemReaderPort, filePath string, generated []byte) (*Mismatch, error) {
-	existing, err := reader.ReadFile(filePath)
+func compareWithExisting(ctx context.Context, reader FileSystemReaderPort, filePath string, generated []byte) (*Mismatch, error) {
+	existing, err := reader.ReadFile(ctx, filePath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return &Mismatch{File: filePath, Line: 1, OnDisk: missingFileMarker, Generated: generatedContentMarker}, nil
 	}
@@ -506,8 +646,9 @@ func lineOrEndOfFile(lines []string, index int) string {
 // Takes group (FileGroup[A]) which supplies the comment or comment function.
 // Takes architecture (Architecture) which is passed to the comment function.
 //
-// Returns string which is the header comment, possibly empty.
-// Returns error which wraps ErrHandlerEmission when the comment function panics.
+// Returns comment (string) which is the header comment, possibly empty.
+// Returns err (error) which wraps ErrHandlerEmission when the comment function panics, or
+// ErrInvalidOption when its comment contains a //go: or //+build directive line.
 func groupHeaderComment[A ArchitecturePort](group FileGroup[A], architecture Architecture) (comment string, err error) {
 	if group.HeaderCommentFunction == nil {
 		return group.HeaderComment, nil
@@ -517,25 +658,42 @@ func groupHeaderComment[A ArchitecturePort](group FileGroup[A], architecture Arc
 			comment, err = "", fmt.Errorf("%w: header comment function panicked: %v", ErrHandlerEmission, recovered)
 		}
 	}()
-	return group.HeaderCommentFunction(architecture), nil
+	comment = group.HeaderCommentFunction(architecture)
+	if err := validateCommentText(comment); err != nil {
+		return "", fmt.Errorf("header comment function: %w", err)
+	}
+	return comment, nil
 }
 
-// guardHandler runs generateHandler and turns a panic raised while emitting the handler
-// into an error, so one broken handler cannot crash the generator.
+// guardHandler emits one handler and converts emission panics to errors.
 //
 // Takes emitter (*Emitter) which receives the generated assembly.
 // Takes handler (HandlerDefinition[A]) which defines the handler to emit.
-// Takes architecture (A) which specifies the target architecture.
+// Takes architecture (A) which specifies the target architecture adapter.
+// Takes identifier (Architecture) which is the resolved architecture identifier.
 //
-// Returns error which wraps ErrHandlerEmission when the handler panics, or the error
-// generateHandler returns.
-func guardHandler[A ArchitecturePort](emitter *Emitter, handler HandlerDefinition[A], architecture A) (err error) {
+// Returns error which wraps ErrHandlerEmission when Emit or CommentFunction panics, or
+// the error generateHandler returns.
+func guardHandler[A ArchitecturePort](
+	ctx context.Context,
+	emitter *Emitter,
+	handler HandlerDefinition[A],
+	architecture A,
+	identifier Architecture,
+) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("%w: handler %s panicked: %v", ErrHandlerEmission, handler.Name, recovered)
 		}
 	}()
-	return generateHandler(emitter, handler, architecture)
+	return generateHandler(ctx, emitter, handler, architecture, identifier)
+}
+
+// cancelledError reports that generation stopped because ctx ended.
+//
+// Returns error which wraps ErrCancelled and the cause of ctx.
+func cancelledError(ctx context.Context) error {
+	return fmt.Errorf("%w: %w", ErrCancelled, context.Cause(ctx))
 }
 
 // emitHandlerBody runs a handler's Emit function.
@@ -589,29 +747,51 @@ func emitGeneratedFile(
 
 // composeBuildDirective combines a group's build constraint with its architecture suffix.
 //
-// An empty constraint yields the architecture alone. An OR expression is parenthesised so
-// the architecture applies to every alternative.
+// An empty constraint yields the architecture alone. Both the group constraint and the
+// architecture suffix are normalised and parenthesised when top-level OR expressions so
+// operator precedence is preserved.
 //
 // Takes constraintText (string) which is the group's constraint, possibly empty.
-// Takes architectureSuffix (string) which is the adapter's suffix, such as " && amd64".
+// Takes architectureSuffix (string) which is the adapter's suffix, such as " && amd64" or
+// "amd64".
 //
 // Returns string which is the complete directive line.
-// Returns error which wraps ErrInvalidOption when the constraint or the composed line
-// does not parse.
+// Returns error which wraps ErrInvalidOption when either expression is empty/invalid or
+// contains line breaks.
 func composeBuildDirective(constraintText string, architectureSuffix string) (string, error) {
+	if strings.ContainsAny(constraintText, lineBreakCharacters) ||
+		strings.ContainsAny(architectureSuffix, lineBreakCharacters) {
+		return "", fmt.Errorf("%w: build constraint must not contain line breaks", ErrInvalidOption)
+	}
+	suffixBody := strings.TrimSpace(architectureSuffix)
+	suffixBody = strings.TrimSpace(strings.TrimPrefix(suffixBody, constraintConjunction))
+	if suffixBody == "" {
+		return "", fmt.Errorf("%w: architecture build constraint is empty", ErrInvalidOption)
+	}
+	parsedSuffix, err := parseBuildConstraint(suffixBody)
+	if err != nil {
+		return "", err
+	}
+	unwrappedSuffix := unwrapOuterParentheses(suffixBody, parsedSuffix)
+
+	trimmedConstraint := strings.TrimSpace(constraintText)
 	var expression string
-	if strings.TrimSpace(constraintText) == "" {
-		trimmedSuffix := strings.TrimSpace(architectureSuffix)
-		expression = strings.TrimSpace(strings.TrimPrefix(trimmedSuffix, constraintConjunction))
+	if trimmedConstraint == "" {
+		expression = unwrappedSuffix
 	} else {
-		parsed, err := parseBuildConstraint(constraintText)
+		parsedConstraint, err := parseBuildConstraint(trimmedConstraint)
 		if err != nil {
 			return "", err
 		}
-		if _, isOr := parsed.(*constraint.OrExpr); isOr {
-			constraintText = "(" + constraintText + ")"
+		left := trimmedConstraint
+		if _, isOr := parsedConstraint.(*constraint.OrExpr); isOr {
+			left = "(" + left + ")"
 		}
-		expression = constraintText + architectureSuffix
+		right := unwrappedSuffix
+		if _, isOr := parsedSuffix.(*constraint.OrExpr); isOr {
+			right = "(" + right + ")"
+		}
+		expression = left + " " + constraintConjunction + " " + right
 	}
 	directive := buildDirectivePrefix + expression
 	if _, err := constraint.Parse(directive); err != nil {
@@ -620,14 +800,38 @@ func composeBuildDirective(constraintText string, architectureSuffix string) (st
 	return directive, nil
 }
 
+// unwrapOuterParentheses removes redundant outer parentheses from a build expression when
+// doing so preserves the parsed expression.
+//
+// Takes expression (string) which is the raw build expression.
+// Takes parsed (constraint.Expr) which is the already-parsed form of expression.
+//
+// Returns string which is expression without redundant outer parentheses.
+func unwrapOuterParentheses(expression string, parsed constraint.Expr) string {
+	trimmed := strings.TrimSpace(expression)
+	for strings.HasPrefix(trimmed, "(") && strings.HasSuffix(trimmed, ")") {
+		inner := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+		reparsed, err := parseBuildConstraint(inner)
+		if err != nil || reparsed.String() != parsed.String() {
+			break
+		}
+		trimmed = inner
+	}
+	return trimmed
+}
+
 // parseBuildConstraint parses a build constraint expression written without the
 // //go:build prefix.
 //
 // Takes constraintText (string) which is the expression.
 //
 // Returns constraint.Expr which is the parsed expression.
-// Returns error which wraps ErrInvalidOption when the expression does not parse.
+// Returns error which wraps ErrInvalidOption when the expression does not parse or
+// contains line breaks.
 func parseBuildConstraint(constraintText string) (constraint.Expr, error) {
+	if strings.ContainsAny(constraintText, lineBreakCharacters) {
+		return nil, fmt.Errorf("%w: build constraint %q must be single-line", ErrInvalidOption, constraintText)
+	}
 	parsed, err := constraint.Parse(buildDirectivePrefix + constraintText)
 	if err != nil {
 		return nil, fmt.Errorf("%w: build constraint %q: %w", ErrInvalidOption, constraintText, err)

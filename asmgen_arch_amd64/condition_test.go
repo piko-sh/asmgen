@@ -28,31 +28,41 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"piko.sh/asmgen"
 )
 
 func TestEveryConditionSpellingAssembles(t *testing.T) {
 	t.Parallel()
 
+	adapter := New()
+	emitter := asmgen.NewEmitter()
 	conditions := slices.Sorted(maps.Keys(conditionSpellings))
-	lines := []string{"done:"}
+	emitter.Label("done")
 	for _, condition := range conditions {
 		require.True(t, condition.Valid())
-		lines = append(lines, "\tJ"+string(condition)+" done")
+		adapter.BranchIf(emitter, condition, "done")
 	}
-	lines = append(lines, "\tRET")
+	adapter.JumpIndirect(emitter, "CX")
+	adapter.JumpTable(emitter, "probeTable<>", "AX", "BX", "CX")
+	adapter.Return(emitter)
+	require.NoError(t, emitter.Err())
+
 	goBinary, err := exec.LookPath("go")
 	if err != nil {
 		t.Skip("go tool not found in PATH")
 	}
-	rootOutput, err := exec.Command(goBinary, "env", "GOROOT").Output()
+	rootOutput, err := exec.CommandContext(t.Context(), goBinary, "env", "GOROOT").Output()
 	require.NoError(t, err)
 	directory := t.TempDir()
 	source := filepath.Join(directory, "conditions.s")
-	text := "#include \"textflag.h\"\nTEXT ·conditions(SB), NOSPLIT, $0-0\n" + strings.Join(lines, "\n") + "\n"
+	text := "#include \"textflag.h\"\nTEXT ·conditions(SB), NOSPLIT, $0-0\n" +
+		emitter.String() +
+		"DATA probeTable<>+0(SB)/8, $0\nGLOBL probeTable<>(SB), RODATA|NOPTR, $8\n"
 	require.NoError(t, os.WriteFile(source, []byte(text), 0o600))
 	include := filepath.Join(strings.TrimSpace(string(rootOutput)), "pkg", "include")
-	command := exec.Command(goBinary, "tool", "asm", "-p", "probe", "-I", include, "-o", filepath.Join(directory, "conditions.o"), source)
+	command := exec.CommandContext(t.Context(), goBinary, "tool", "asm", "-p", "probe", "-I", include, "-o", filepath.Join(directory, "conditions.o"), source)
 	command.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64")
 	output, err := command.CombinedOutput()
-	require.NoErrorf(t, err, "go tool asm rejected a condition:\n%s", output)
+	require.NoErrorf(t, err, "go tool asm rejected generated amd64 control flow:\n%s", output)
 }

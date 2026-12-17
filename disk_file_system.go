@@ -19,9 +19,11 @@
 package asmgen
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"piko.sh/safedisk"
@@ -34,9 +36,9 @@ const (
 	// directoryPermission is the file mode used when creating parent directories.
 	directoryPermission = 0o755
 
-	// defaultMaxReadBytes is the default cap on the size of an on-disk file read during
+	// defaultMaximumReadBytes is the default cap on the size of an on-disk file read during
 	// validation.
-	defaultMaxReadBytes int64 = 64 << 20
+	defaultMaximumReadBytes int64 = 64 << 20
 )
 
 // DiskFileSystem implements FileSystemWriterPort and FileSystemReaderPort on the local
@@ -45,10 +47,13 @@ type DiskFileSystem struct {
 	// sandbox confines every read and write to the project root.
 	sandbox safedisk.Sandbox
 
-	// maxReadBytes caps the size of a file read back for validation.
-	maxReadBytes int64
+	// closeErr stores the result of closing sandbox so repeat Close calls are idempotent.
+	closeErr error
 
-	// closeOnce makes Close idempotent.
+	// maximumReadBytes caps the size of a file read back for validation.
+	maximumReadBytes int64
+
+	// closeOnce ensures sandbox.Close runs exactly once.
 	closeOnce sync.Once
 }
 
@@ -57,8 +62,8 @@ type DiskOption func(*diskConfig)
 
 // diskConfig holds the resolved DiskFileSystem options.
 type diskConfig struct {
-	// maxReadBytes caps the size of a file read back for validation.
-	maxReadBytes int64
+	// maximumReadBytes caps the size of a file read back for validation.
+	maximumReadBytes int64
 }
 
 var (
@@ -76,33 +81,46 @@ var (
 // Returns *DiskFileSystem which must be closed when no longer needed.
 // Returns error when an option is invalid or the sandbox cannot be opened.
 func NewDiskFileSystem(root string, options ...DiskOption) (*DiskFileSystem, error) {
-	config, err := newDiskConfig(options)
-	if err != nil {
-		return nil, err
-	}
-	sandbox, err := safedisk.NewSandbox(root, safedisk.ModeReadWrite)
-	if err != nil {
-		return nil, fmt.Errorf("opening project root %q: %w", root, err)
-	}
-	return &DiskFileSystem{sandbox: sandbox, maxReadBytes: config.maxReadBytes, closeOnce: sync.Once{}}, nil
+	return newDiskFileSystemWithMode(root, safedisk.ModeReadWrite, options)
 }
 
-// NewDiskFileSystemFromSandbox takes ownership of an existing sandbox.
+// NewReadOnlyDiskFileSystem opens an existing directory for read-only validation.
 //
-// Takes sandbox (safedisk.Sandbox) which confines every read and write.
+// Takes root (string) which is the existing project root directory.
 // Takes options (...DiskOption) which configure the file system.
 //
 // Returns *DiskFileSystem which must be closed when no longer needed.
-// Returns error when the sandbox is nil or an option is invalid.
+// Returns error when an option is invalid or the sandbox cannot be opened.
+func NewReadOnlyDiskFileSystem(root string, options ...DiskOption) (*DiskFileSystem, error) {
+	return newDiskFileSystemWithMode(root, safedisk.ModeReadOnly, options)
+}
+
+// NewDiskFileSystemFromSandbox takes ownership of a confined sandbox on success.
+//
+// The caller retains ownership on error.
+//
+// Takes sandbox (safedisk.Sandbox) which must confine reads and writes.
+// Takes options (...DiskOption) which configure the file system.
+//
+// Returns *DiskFileSystem which must be closed when no longer needed.
+// Returns error when the sandbox is nil, unconfined, or an option is invalid.
 func NewDiskFileSystemFromSandbox(sandbox safedisk.Sandbox, options ...DiskOption) (*DiskFileSystem, error) {
 	if sandbox == nil {
 		return nil, fmt.Errorf("%w: sandbox is nil", ErrInvalidOption)
 	}
+	if sandbox.IsNoOp() {
+		return nil, fmt.Errorf("%w: sandbox must confine paths and cannot be no-op", ErrInvalidOption)
+	}
 	config, err := newDiskConfig(options)
 	if err != nil {
 		return nil, err
 	}
-	return &DiskFileSystem{sandbox: sandbox, maxReadBytes: config.maxReadBytes, closeOnce: sync.Once{}}, nil
+	return &DiskFileSystem{
+		sandbox:          sandbox,
+		closeErr:         nil,
+		maximumReadBytes: config.maximumReadBytes,
+		closeOnce:        sync.Once{},
+	}, nil
 }
 
 // WriteFile writes data to path atomically, creating parent directories as needed.
@@ -110,66 +128,116 @@ func NewDiskFileSystemFromSandbox(sandbox safedisk.Sandbox, options ...DiskOptio
 // Takes path (string) which is the output path, relative to the project root.
 // Takes data ([]byte) which is the file content.
 //
-// Returns error when the path is invalid or the directory or file cannot be written.
-func (d *DiskFileSystem) WriteFile(path string, data []byte) error {
+// Returns error which wraps ErrCancelled and the context's cause if already cancelled, or
+// reports an invalid path, directory creation failure or write failure.
+func (d *DiskFileSystem) WriteFile(ctx context.Context, path string, data []byte) error {
+	if ctx.Err() != nil {
+		return cancelledError(ctx)
+	}
 	if err := validateRelativePath(path); err != nil {
 		return err
 	}
-	directory := filepath.Dir(path)
+	cleaned := filepath.Clean(path)
+	directory := filepath.Dir(cleaned)
 	if err := d.sandbox.MkdirAll(directory, directoryPermission); err != nil {
 		return fmt.Errorf("creating directory %q: %w", directory, err)
 	}
-	if err := d.sandbox.WriteFileAtomic(path, data, generatedFilePermission); err != nil {
-		return fmt.Errorf("writing %q: %w", path, err)
+	if err := d.sandbox.WriteFileAtomic(cleaned, data, generatedFilePermission); err != nil {
+		return fmt.Errorf("writing %q: %w", cleaned, err)
 	}
 	return nil
 }
 
-// ReadFile reads the file at path, refusing files larger than the read limit.
+// ReadFile reads a regular file within the configured size limit.
+//
+// A named pipe can still block the open if it replaces the file after the type check. The
+// size check cannot detect edits that preserve the length.
 //
 // Takes path (string) which is the file path, relative to the project root.
 //
-// Returns []byte which is the file content.
-// Returns error which wraps fs.ErrNotExist when the file does not exist,
-// ErrExistingFileTooLarge when it exceeds the read limit, or ErrExistingFileChanged when
-// it shrinks while being read.
-func (d *DiskFileSystem) ReadFile(path string) ([]byte, error) {
+// Returns []byte which holds the file contents on success.
+// Returns error which wraps ErrCancelled and the context's cause if already cancelled.
+// The error wraps ErrInvalidPath for invalid paths or non-regular files and
+// fs.ErrNotExist for missing files. It wraps ErrExistingFileTooLarge for oversized files
+// and ErrExistingFileChanged for a size mismatch during the read.
+func (d *DiskFileSystem) ReadFile(ctx context.Context, path string) ([]byte, error) {
+	if ctx.Err() != nil {
+		return nil, cancelledError(ctx)
+	}
 	if err := validateRelativePath(path); err != nil {
 		return nil, err
 	}
-	data, size, err := d.sandbox.ReadFileLimit(path, d.maxReadBytes)
+	cleaned := filepath.Clean(path)
+	info, err := d.sandbox.Stat(cleaned)
+	if err != nil {
+		return nil, fmt.Errorf("reading %q: %w", cleaned, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %q is not a regular file", ErrInvalidPath, cleaned)
+	}
+	data, size, err := d.sandbox.ReadFileLimit(cleaned, d.maximumReadBytes)
 	if errors.Is(err, safedisk.ErrFileExceedsLimit) {
-		return nil, fmt.Errorf("%w: %q is %d bytes, limit %d", ErrExistingFileTooLarge, path, size, d.maxReadBytes)
+		if size <= d.maximumReadBytes {
+			return nil, fmt.Errorf("%w: %q grew past the %d byte read limit while being read",
+				ErrExistingFileChanged, cleaned, d.maximumReadBytes)
+		}
+		return nil, fmt.Errorf("%w: %q is %d bytes, limit %d", ErrExistingFileTooLarge, cleaned, size, d.maximumReadBytes)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading %q: %w", path, err)
+		return nil, fmt.Errorf("reading %q: %w", cleaned, err)
 	}
-	if int64(len(data)) < size {
-		return nil, fmt.Errorf("%w: %q read %d of %d bytes", ErrExistingFileChanged, path, len(data), size)
+	if int64(len(data)) != size {
+		return nil, fmt.Errorf("%w: %q read %d of %d bytes", ErrExistingFileChanged, cleaned, len(data), size)
 	}
 	return data, nil
 }
 
-// Close releases the sandbox and returns nil if it was already closed.
+// Close releases the sandbox once and returns the stored close error on every call.
 //
 // Returns error when the sandbox fails to close.
 func (d *DiskFileSystem) Close() error {
-	var err error
 	d.closeOnce.Do(func() {
 		if closeErr := d.sandbox.Close(); closeErr != nil {
-			err = fmt.Errorf("closing project root: %w", closeErr)
+			d.closeErr = fmt.Errorf("closing project root: %w", closeErr)
 		}
 	})
-	return err
+	return d.closeErr
 }
 
-// WithMaxReadBytes sets the validation read limit, which defaults to 64 MiB.
+// WithMaximumReadBytes sets the validation read limit, which defaults to 64 MiB.
 //
-// Takes maxBytes (int64) which is the positive size cap in bytes.
+// Takes maximumBytes (int64) which is the positive size cap in bytes.
 //
 // Returns DiskOption which applies the cap.
-func WithMaxReadBytes(maxBytes int64) DiskOption {
-	return func(config *diskConfig) { config.maxReadBytes = maxBytes }
+func WithMaximumReadBytes(maximumBytes int64) DiskOption {
+	return func(config *diskConfig) { config.maximumReadBytes = maximumBytes }
+}
+
+// newDiskFileSystemWithMode opens a sandbox in the requested mode after validating
+// options.
+//
+// Takes root (string) which is the project root directory.
+// Takes mode (safedisk.Mode) which selects read-write or read-only access.
+// Takes options ([]DiskOption) which configure the file system.
+//
+// Returns *DiskFileSystem which is ready for use and must be closed when no longer
+// needed.
+// Returns error when options are invalid or opening the sandbox fails.
+func newDiskFileSystemWithMode(root string, mode safedisk.Mode, options []DiskOption) (*DiskFileSystem, error) {
+	config, err := newDiskConfig(options)
+	if err != nil {
+		return nil, err
+	}
+	sandbox, err := safedisk.NewSandbox(root, mode)
+	if err != nil {
+		return nil, fmt.Errorf("opening project root %q: %w", root, err)
+	}
+	return &DiskFileSystem{
+		sandbox:          sandbox,
+		closeErr:         nil,
+		maximumReadBytes: config.maximumReadBytes,
+		closeOnce:        sync.Once{},
+	}, nil
 }
 
 // newDiskConfig resolves DiskFileSystem options over the defaults.
@@ -177,28 +245,34 @@ func WithMaxReadBytes(maxBytes int64) DiskOption {
 // Takes options ([]DiskOption) which are applied in order.
 //
 // Returns diskConfig which holds the resolved options.
-// Returns error when an option value is invalid.
+// Returns error when any option is nil or produces an invalid value.
 func newDiskConfig(options []DiskOption) (diskConfig, error) {
-	config := diskConfig{maxReadBytes: defaultMaxReadBytes}
-	for _, option := range options {
+	config := diskConfig{maximumReadBytes: defaultMaximumReadBytes}
+	for index, option := range options {
+		if option == nil {
+			return diskConfig{}, fmt.Errorf("%w: disk option %d is nil", ErrInvalidOption, index)
+		}
 		option(&config)
 	}
-	if config.maxReadBytes <= 0 {
-		return diskConfig{}, fmt.Errorf("%w: max read bytes must be positive, got %d", ErrInvalidOption, config.maxReadBytes)
+	if config.maximumReadBytes <= 0 {
+		return diskConfig{}, fmt.Errorf("%w: maximum read bytes must be positive, got %d", ErrInvalidOption, config.maximumReadBytes)
 	}
 	return config, nil
 }
 
-// validateRelativePath checks that path is a non-empty local path that stays inside the
-// project root.
+// validateRelativePath checks that path is a non-empty local file path inside the project
+// root and not a bare directory reference such as "." or "sub/".
 //
 // Takes path (string) which is the path to check.
 //
-// Returns error which wraps ErrInvalidPath when the path is empty, absolute or escapes
-// the root.
+// Returns error which wraps ErrInvalidPath when the path is empty, absolute, refers to a
+// directory or escapes the root.
 func validateRelativePath(path string) error {
-	if path == "" || !filepath.IsLocal(path) {
-		return fmt.Errorf("%w: %q must be a relative path inside the project root", ErrInvalidPath, path)
+	if path == "" || !filepath.IsLocal(path) || strings.HasSuffix(path, "/") || strings.HasSuffix(path, `\`) {
+		return fmt.Errorf("%w: %q must be a relative file path inside the project root", ErrInvalidPath, path)
+	}
+	if filepath.Clean(path) == "." {
+		return fmt.Errorf("%w: %q must name a file inside the project root", ErrInvalidPath, path)
 	}
 	return nil
 }

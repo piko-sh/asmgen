@@ -160,7 +160,7 @@ func TestGeneratedModulesRunInAWasmEngine(t *testing.T) {
 		Includes:  []string{"textflag.h"},
 		Handlers:  executionHandlers(),
 	}
-	require.NoError(t, asmgen.GenerateFiles(files, []asmgen.ArchitecturePort{asmgen_arch_wasm.New()},
+	require.NoError(t, asmgen.GenerateFiles(t.Context(), files, []asmgen.ArchitecturePort{asmgen_arch_wasm.New()},
 		[]asmgen.FileGroup[asmgen.ArchitecturePort]{group}, nil, nil))
 	assembly, ok := files.File("probe_wasm.s")
 	require.True(t, ok)
@@ -171,7 +171,7 @@ func TestGeneratedModulesRunInAWasmEngine(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(directory, "main.go"), []byte(executionProgram), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(directory, "probe_wasm.s"), assembly, 0o600))
 
-	build := exec.CommandContext(t.Context(), goBinary, "build", "-o", "probe.wasm", ".")
+	build := exec.CommandContext(t.Context(), goBinary, "build", "-buildvcs=false", "-o", "probe.wasm", ".")
 	build.Dir = directory
 	build.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "GOWORK=off")
 	output, err := build.CombinedOutput()

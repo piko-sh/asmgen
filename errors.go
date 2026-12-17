@@ -62,6 +62,9 @@ var (
 	// validating an emitted handler body.
 	ErrHandlerValidation = errors.New("asmgen: handler validation failed")
 
+	// ErrCancelled identifies cancellation errors that also wrap the context's cause.
+	ErrCancelled = errors.New("asmgen: generation cancelled")
+
 	// ErrUnknownSlot is returned when a signature has no slot with the requested name.
 	ErrUnknownSlot = errors.New("asmgen: unknown signature slot")
 
@@ -76,8 +79,8 @@ var (
 	// than the configured read limit.
 	ErrExistingFileTooLarge = errors.New("asmgen: existing file exceeds read limit")
 
-	// ErrExistingFileChanged is returned when an on-disk file being validated shrinks while
-	// it is read, so the bytes read are not the whole file.
+	// ErrExistingFileChanged reports a read whose byte count differs from the recorded file
+	// size.
 	ErrExistingFileChanged = errors.New("asmgen: existing file changed while being read")
 
 	// ErrInvalidLabel is recorded by Labels when a prefix or stem cannot form an assembly
@@ -87,4 +90,11 @@ var (
 	// ErrInvalidOption is returned when a configuration option has an invalid value, or when
 	// a build constraint does not parse.
 	ErrInvalidOption = errors.New("asmgen: invalid option")
+
+	// ErrInvalidByteOrder reports an unknown or unspecified byte order.
+	ErrInvalidByteOrder = errors.New("asmgen: invalid byte order")
+
+	// ErrOverlappingArchitecture reports a target list that combines ppc64x with ppc64 or
+	// ppc64le and would define symbols twice.
+	ErrOverlappingArchitecture = errors.New("asmgen: overlapping target architectures")
 )

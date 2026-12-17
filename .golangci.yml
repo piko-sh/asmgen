@@ -89,7 +89,7 @@ linters:
               allow-strs: "\"\",\"/\",\".\",\"\\n\",\"\\n\\n\""
               allow-ints: "0,1,2,-1"
               allow-floats: "0.0,1.0"
-              ignore-funcs: "strconv\\.Parse.*,strconv\\.Format.*,time\\.Date"
+              ignore-funcs: "strconv\\.Parse.*,strconv\\.Format.*"
         - name: empty-lines
         - name: superfluous-else
         - name: early-return
@@ -119,8 +119,6 @@ linters:
             - "^strings\\.Builder\\.WriteString$"
             - "^strings\\.Builder\\.WriteByte$"
             - "^strings\\.Builder\\.Write$"
-            - "^os\\.Stdout\\.Write$"
-            - "^\\(\\*os\\.File\\)\\.Close$"
         - name: error-strings
         - name: blank-imports
         - name: dot-imports
@@ -165,9 +163,6 @@ linters:
     misspell:
       locale: UK
       mode: "restricted"
-      ignore-rules:
-        - color
-        - center
 
     gocritic:
       enable-all: true
@@ -182,9 +177,6 @@ linters:
       excludes:
         - G103
         - G117
-        - G402
-        - G704
-        - G705
 
     godoclint:
       default: all
@@ -245,13 +237,6 @@ linters:
       - third_party
 
     rules:
-      - path: (asmgen_arch_amd64|asmgen_arch_arm64)/
-        linters: [revive]
-        text: "add-constant"
-
-      - linters: [dupl]
-        path: asmgen_arch_
-
       - path: _test\.go$
         linters:
           - gocritic
@@ -285,9 +270,6 @@ linters:
       - linters: [revive]
         text: "conflict with Go standard library"
 
-      - linters: [revive]
-        text: "stutters"
-
       - linters: [decorder]
         text: "var must not be placed after var"
 
@@ -296,12 +278,6 @@ linters:
 
       - linters: [dupl]
         text: "_test\\.go"
-
-      - linters: [staticcheck]
-        text: "SA6002"
-
-      - linters: [staticcheck]
-        text: "SA4006"
 
 issues:
   max-issues-per-linter: 0

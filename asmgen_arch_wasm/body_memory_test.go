@@ -39,6 +39,12 @@ func TestMemoryHelpersEmitAddressArithmetic(t *testing.T) {
 		{name: "immediate", emit: func(body *Body) { body.Op(asmwasm.I64Const, Immediate(-16)) }, expected: "\tI64Const $-16\n"},
 		{name: "load pointer", emit: func(body *Body) { body.LoadPointer("R1") }, expected: "\tGet R1\n\tI32WrapI64\n"},
 		{name: "load at an offset", emit: func(body *Body) { body.LoadAt(asmwasm.V128Load, "R2", 32) }, expected: "\tGet R2\n\tI32WrapI64\n\tV128Load $32\n"},
+		{name: "store scalar at an offset", emit: func(body *Body) {
+			body.StoreAt(asmwasm.F64Store, "R2", 16, func() { body.Op(asmwasm.Get, "F0") })
+		}, expected: "\tGet R2\n\tI32WrapI64\n\tGet F0\n\tF64Store $16\n"},
+		{name: "store v128 at an offset", emit: func(body *Body) {
+			body.StoreAt(asmwasm.V128Store, "R2", 32, func() { body.Op(asmwasm.Get, "V0") })
+		}, expected: "\tGet R2\n\tI32WrapI64\n\tGet V0\n\tV128Store $0, $32\n"},
 		{name: "step forwards", emit: func(body *Body) { body.Step("R3", 16) }, expected: "\tGet R3\n\tI64Const $16\n\tI64Add\n\tSet R3\n"},
 		{name: "step backwards", emit: func(body *Body) { body.Step("R3", -2) }, expected: "\tGet R3\n\tI64Const $2\n\tI64Sub\n\tSet R3\n"},
 		{name: "zero step emits nothing", emit: func(body *Body) { body.Step("R3", 0) }, expected: ""},
@@ -79,7 +85,7 @@ func TestMemoryHelpersEmitAddressArithmetic(t *testing.T) {
 			testCase.emit(NewBody(emitter))
 			require.NoError(t, emitter.Err())
 			assert.Equal(t, testCase.expected, emitter.String())
-			require.NoError(t, validateBody(emitter.String()))
+			require.NoError(t, validateBody(t.Context(), emitter.String()))
 		})
 	}
 }
@@ -93,6 +99,12 @@ func TestMemoryHelpersRejectInvalidArguments(t *testing.T) {
 		wantErr string
 	}{
 		{name: "negative load offset", emit: func(body *Body) { body.LoadAt(asmwasm.F64Load, "R1", -8) }, wantErr: "F64Load from R1 at offset -8"},
+		{name: "overflow load offset", emit: func(body *Body) { body.LoadAt(asmwasm.F64Load, "R1", 1<<32) }, wantErr: "wasm memory offset must be in"},
+		{name: "negative store offset", emit: func(body *Body) { body.StoreAt(asmwasm.F64Store, "R1", -8, func() {}) }, wantErr: "F64Store to R1 at offset -8"},
+		{name: "nil store callback", emit: func(body *Body) { body.StoreAt(asmwasm.F64Store, "R1", 0, nil) }, wantErr: "requires a non-nil value callback"},
+		{name: "loop with empty label", emit: func(body *Body) { body.CountedLoop("", "R0", 1, 8, nil, func() {}) }, wantErr: "counted loop requires non-empty operands; operand 1 of 2 is blank"},
+		{name: "loop with blank counter", emit: func(body *Body) { body.CountedLoop("done", " ", 1, 8, nil, func() {}) }, wantErr: "counted loop requires non-empty operands; operand 2 of 2 is blank"},
+		{name: "loop with nil step", emit: func(body *Body) { body.CountedLoop("l", "R0", 1, 8, nil, nil) }, wantErr: `counted loop "l" requires a non-nil step callback`},
 		{name: "loop consuming nothing", emit: func(body *Body) { body.CountedLoop("l", "R0", 0, 8, nil, func() {}) }, wantErr: `counted loop "l": each 0 must be positive`},
 		{name: "loop with a negative stride", emit: func(body *Body) { body.CountedLoop("l", "R0", 1, -8, nil, func() {}) }, wantErr: "stride -8 non-negative"},
 	}

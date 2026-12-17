@@ -19,9 +19,15 @@
 package asmgen_arch_wasm
 
 import (
+	"math"
 	"strconv"
 
 	"piko.sh/asmgen/asmwasm"
+)
+
+const (
+	// zeroImmediate is the "$0" placeholder operand required by V128Store.
+	zeroImmediate = "$0"
 )
 
 // LoadPointer pushes the i32 address held in an i64 pointer local.
@@ -32,18 +38,49 @@ func (b *Body) LoadPointer(pointer string) {
 	b.Op(asmwasm.I32WrapI64)
 }
 
-// LoadAt pushes the value at a byte offset from the address in a pointer local.
+// LoadAt emits a load from a pointer local plus a byte offset.
+//
+// An offset outside the unsigned 32-bit range records a failure and emits nothing.
 //
 // Takes mnemonic (string) which is the load, such as asmwasm.V128Load or asmwasm.F64Load.
 // Takes pointer (string) which is the R local holding the base address.
-// Takes offset (int) which is the non-negative byte offset. A negative offset is recorded
-// with Fail and emits nothing.
+// Takes offset (int) which is the byte offset in [0, 4294967295].
 func (b *Body) LoadAt(mnemonic string, pointer string, offset int) {
-	if offset < 0 {
-		b.emitter.Fail("%s from %s at offset %d: wasm memory offsets cannot be negative", mnemonic, pointer, offset)
+	if offset < 0 || int64(offset) > math.MaxUint32 {
+		b.emitter.Fail("%s from %s at offset %d: wasm memory offset must be in [0, %d]",
+			mnemonic, pointer, offset, uint64(math.MaxUint32))
 		return
 	}
 	b.LoadPointer(pointer)
+	b.Op(mnemonic, Immediate(offset))
+}
+
+// StoreAt emits a store to a pointer local plus a byte offset.
+//
+// A nil callback or an offset outside the unsigned 32-bit range records a failure and
+// emits nothing. V128Store uses the operand pair "$0, $offset".
+//
+// Takes mnemonic (string) which is the store, such as asmwasm.V128Store or
+// asmwasm.F64Store.
+// Takes pointer (string) which is the R local holding the base address.
+// Takes offset (int) which is the byte offset in [0, 4294967295].
+// Takes value (func()) which pushes the value to store.
+func (b *Body) StoreAt(mnemonic string, pointer string, offset int, value func()) {
+	if value == nil {
+		b.emitter.Fail("%s to %s requires a non-nil value callback", mnemonic, pointer)
+		return
+	}
+	if offset < 0 || int64(offset) > math.MaxUint32 {
+		b.emitter.Fail("%s to %s at offset %d: wasm memory offset must be in [0, %d]",
+			mnemonic, pointer, offset, uint64(math.MaxUint32))
+		return
+	}
+	b.LoadPointer(pointer)
+	value()
+	if mnemonic == asmwasm.V128Store {
+		b.Op(mnemonic, zeroImmediate, Immediate(offset))
+		return
+	}
 	b.Op(mnemonic, Immediate(offset))
 }
 
@@ -67,20 +104,27 @@ func (b *Body) Step(local string, amount int) {
 	b.Op(asmwasm.Set, local)
 }
 
-// CountedLoop runs step while at least each elements remain in counter.
+// CountedLoop emits a loop over complete groups of elements.
 //
-// After step, every pointer advances by stride bytes and counter falls by each. Branching
-// to label from step leaves the loop.
+// Each iteration advances the pointers by stride bytes and reduces counter by each.
+// Branch to label to exit or to label+"_next" to restart before the pointer and counter
+// updates. A nil step records a failure and emits nothing.
 //
-// Takes label (string) which names the scope that leaves the loop. The loop scope is
-// named label+"_next".
-// Takes counter (string) which is the R local holding the unsigned count of elements
-// remaining.
+// Takes label (string) which names the exit scope and must be non-empty.
+// Takes counter (string) which is the non-empty R local holding the unsigned count of
+// elements remaining.
 // Takes each (int) which is the positive number of elements one iteration consumes.
 // Takes stride (int) which is the non-negative number of bytes each pointer advances.
 // Takes pointers ([]string) which are the R locals to advance.
-// Takes step (func()) which emits one iteration's work.
+// Takes step (func()) which emits the loop body once during generation.
 func (b *Body) CountedLoop(label string, counter string, each int, stride int, pointers []string, step func()) {
+	if !b.emitter.RequireOperands("counted loop", label, counter) {
+		return
+	}
+	if step == nil {
+		b.emitter.Fail("counted loop %q requires a non-nil step callback", label)
+		return
+	}
 	if each <= 0 || stride < 0 {
 		b.emitter.Fail("counted loop %q: each %d must be positive and stride %d non-negative", label, each, stride)
 		return

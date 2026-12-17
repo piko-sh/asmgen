@@ -90,7 +90,7 @@ func TestIntegerKernelMatchesTheGoldenFile(t *testing.T) {
 			writer := asmgen.NewMemoryFileSystem()
 			architectures := []asmgen.ArchitecturePort{asmgen_arch_arm64.New()}
 			groups := []asmgen.FileGroup[asmgen.ArchitecturePort]{group}
-			require.NoError(t, asmgen.GenerateFiles(writer, architectures, groups, nil, nil))
+			require.NoError(t, asmgen.GenerateFiles(t.Context(), writer, architectures, groups, nil, nil))
 			generated, ok := writer.File(filepath.Join("out", testCase.golden))
 			require.True(t, ok)
 			golden, err := os.ReadFile(filepath.Join("testdata", testCase.golden))

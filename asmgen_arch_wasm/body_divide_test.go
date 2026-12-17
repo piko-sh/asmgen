@@ -58,7 +58,7 @@ func TestDivisionHelpersGuardTheDivisor(t *testing.T) {
 			body.Block("zero", func() { testCase.emit(body) })
 			require.NoError(t, emitter.Err())
 			assert.Equal(t, "\tBlock\n"+testCase.expected+"\tEnd\n", emitter.String())
-			require.NoError(t, validateBody(emitter.String()))
+			require.NoError(t, validateBody(t.Context(), emitter.String()))
 		})
 	}
 }

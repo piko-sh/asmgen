@@ -20,12 +20,13 @@ package asmgen
 
 import (
 	"fmt"
+	"go/token"
 	"slices"
 	"strconv"
 )
 
 const (
-	// abi0WordSize is the width of an ABI0 pointer or register slot, in bytes.
+	// abi0WordSize is the width of a 64-bit ABI0 pointer or register slot, in bytes.
 	abi0WordSize = 8
 
 	// abi0Word32Size is the size of a 32-bit integer slot.
@@ -48,7 +49,8 @@ const (
 	// ParameterWord is a 64-bit integer, uintptr or pointer.
 	ParameterWord ParameterKind = iota
 
-	// ParameterWord32 is a 32-bit signed or unsigned integer.
+	// ParameterWord32 is an unsigned 32-bit integer, such as uint32, whose loads
+	// zero-extend.
 	ParameterWord32
 
 	// ParameterByte is a bool, byte or uint8 slot that wasm loads zero-extend.
@@ -76,6 +78,9 @@ const (
 
 	// ParameterInt16 is an int16, which wasm loads sign-extend.
 	ParameterInt16
+
+	// ParameterInt32 is a signed int32, whose loads sign-extend.
+	ParameterInt32
 )
 
 // Parameter names one Go argument or result and its type class.
@@ -87,7 +92,7 @@ type Parameter struct {
 	Kind ParameterKind
 }
 
-// Slot is one scalar position in an ABI0 argument frame.
+// Slot is one scalar position in a 64-bit ABI0 argument frame.
 type Slot struct {
 	// Name is the slot name used before the offset in an FP operand.
 	Name string
@@ -102,7 +107,7 @@ type Slot struct {
 	Size int
 }
 
-// Signature is the ABI0 frame layout of an assembly function's Go declaration.
+// Signature describes an ABI0 frame with eight-byte words on all supported targets.
 type Signature struct {
 	// slots holds every argument slot followed by every result slot, in frame order.
 	slots []Slot
@@ -118,14 +123,15 @@ func (s Slot) Operand() string {
 	return s.Name + "+" + strconv.Itoa(s.Offset) + "(FP)"
 }
 
-// NewSignature lays out the ABI0 frame for a function's arguments and results.
+// NewSignature lays out the 64-bit ABI0 frame for arguments and results.
+//
+// Name a single unnamed result "ret" to match go vet.
 //
 // Takes arguments ([]Parameter) which are the Go arguments in declaration order.
-// Takes results ([]Parameter) which are the Go results in declaration order. Name a
-// single unnamed result "ret" to match go vet.
+// Takes results ([]Parameter) which are the Go results in declaration order.
 //
 // Returns Signature which holds the computed layout.
-// Returns error which wraps ErrInvalidParameter when a parameter has an empty name, an
+// Returns error which wraps ErrInvalidParameter when a parameter has an invalid name, an
 // unknown kind, or a slot name that collides with another parameter's slot.
 func NewSignature(arguments []Parameter, results []Parameter) (Signature, error) {
 	var slots []Slot
@@ -220,11 +226,11 @@ func appendParameterSlots(slots []Slot, parameter Parameter, offset int) ([]Slot
 // Takes parameter (Parameter) which is the parameter to expand.
 //
 // Returns []Slot which holds the slots with zero offsets.
-// Returns error which wraps ErrInvalidParameter when the name is empty or the kind
+// Returns error which wraps ErrInvalidParameter when the name is invalid or the kind
 // unknown.
 func parameterSlots(parameter Parameter) ([]Slot, error) {
-	if parameter.Name == "" {
-		return nil, fmt.Errorf("%w: parameter name is empty", ErrInvalidParameter)
+	if !token.IsIdentifier(parameter.Name) {
+		return nil, fmt.Errorf("%w: parameter name %q must be a valid identifier", ErrInvalidParameter, parameter.Name)
 	}
 	if parameter.Kind == ParameterSlice || parameter.Kind == ParameterString {
 		slots := []Slot{
@@ -251,7 +257,7 @@ func parameterSlots(parameter Parameter) ([]Slot, error) {
 // Returns bool which is false when kind is not a scalar kind.
 func scalarSize(kind ParameterKind) (int, bool) {
 	switch kind {
-	case ParameterWord32:
+	case ParameterWord32, ParameterInt32:
 		return abi0Word32Size, true
 	case ParameterFloat32:
 		return abi0Float32Size, true

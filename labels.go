@@ -25,13 +25,25 @@ import (
 	"unicode"
 )
 
+const (
+	// initialDuplicateSuffix is the first numeric suffix appended when a stem repeats.
+	initialDuplicateSuffix = 2
+)
+
 // Labels allocates names that are unique within one handler or file.
 //
-// Prefixes and stems must be non-empty and contain only letters, digits and underscores.
+// Prefixes must start with a letter or underscore and contain only letters, digits and
+// underscores. Stems must be non-empty and contain only letters, digits and underscores.
 // Err reports invalid names through ErrInvalidLabel.
+//
+// Create a Labels with NewLabels. The zero value behaves like NewLabels(""), so its empty
+// prefix is recorded as invalid when it first allocates a name.
 type Labels struct {
 	// used records every name already handed out.
 	used map[string]struct{}
+
+	// nextSuffix tracks the next candidate suffix per base name for O(1) allocation.
+	nextSuffix map[string]int
 
 	// prefix is joined in front of every stem.
 	prefix string
@@ -46,10 +58,8 @@ type Labels struct {
 //
 // Returns *Labels ready for use.
 func NewLabels(prefix string) *Labels {
-	labels := &Labels{used: make(map[string]struct{}), prefix: prefix, failures: nil}
-	if !isLabelPart(prefix) {
-		labels.failures = append(labels.failures, fmt.Errorf("%w: prefix %q", ErrInvalidLabel, prefix))
-	}
+	labels := &Labels{used: nil, nextSuffix: nil, prefix: prefix, failures: nil}
+	labels.initialise()
 	return labels
 }
 
@@ -60,13 +70,25 @@ func NewLabels(prefix string) *Labels {
 //
 // Returns string which is unique among the names this Labels has returned.
 func (l *Labels) New(stem string) string {
+	if l.used == nil {
+		l.initialise()
+	}
 	if !isLabelPart(stem) {
 		l.failures = append(l.failures, fmt.Errorf("%w: stem %q", ErrInvalidLabel, stem))
 	}
 	base := l.prefix + "_" + stem
 	name := base
-	for count := 2; l.isUsed(name); count++ {
-		name = base + "_" + strconv.Itoa(count)
+	if l.isUsed(name) {
+		count := max(initialDuplicateSuffix, l.nextSuffix[base])
+		for {
+			candidate := base + "_" + strconv.Itoa(count)
+			count++
+			if !l.isUsed(candidate) {
+				name = candidate
+				break
+			}
+		}
+		l.nextSuffix[base] = count
 	}
 	l.used[name] = struct{}{}
 	return name
@@ -77,6 +99,16 @@ func (l *Labels) New(stem string) string {
 // Returns error which joins every failure, each wrapping ErrInvalidLabel.
 func (l *Labels) Err() error {
 	return errors.Join(l.failures...)
+}
+
+// initialise creates the name maps and records an invalid prefix, so NewLabels and the
+// zero value validate the prefix identically.
+func (l *Labels) initialise() {
+	l.used = make(map[string]struct{})
+	l.nextSuffix = make(map[string]int)
+	if !isIdentifier(l.prefix) {
+		l.failures = append(l.failures, fmt.Errorf("%w: prefix %q", ErrInvalidLabel, l.prefix))
+	}
 }
 
 // isUsed reports whether name has already been handed out.

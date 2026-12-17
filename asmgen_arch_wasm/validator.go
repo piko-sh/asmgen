@@ -19,61 +19,85 @@
 package asmgen_arch_wasm
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 
+	"piko.sh/asmast/ast"
+	"piko.sh/asmast/diag"
+	"piko.sh/asmast/wasmtree"
 	"piko.sh/asmgen"
 	"piko.sh/asmgen/asmwasm"
+	"piko.sh/asmgen/internal/bodyast"
 )
 
 const (
-	// commentMarker starts a line or trailing comment in Go assembly.
-	commentMarker = "//"
-
 	// laneOperandCount is the number of operands a lane or V128Store instruction needs so
 	// that its lane or offset reaches the encoder.
 	laneOperandCount = 2
 
-	// framePointerSuffix ends an argument operand such as "a_base+0(FP)", whose offset the
-	// assembler rebases onto SP.
-	framePointerSuffix = "(FP)"
+	// pseudoFramePointer is the Plan 9 frame-pointer pseudo-register name.
+	pseudoFramePointer = "FP"
+
+	// laneCountByte is the number of 8-bit lanes in an I8x16 vector.
+	laneCountByte = 16
+
+	// laneCountHalfword is the number of 16-bit lanes in an I16x8 vector.
+	laneCountHalfword = 8
+
+	// laneCountWord is the number of 32-bit lanes in an I32x4 or F32x4 vector.
+	laneCountWord = 4
+
+	// laneCountDoubleword is the number of 64-bit lanes in an I64x2 or F64x2 vector.
+	laneCountDoubleword = 2
+
+	// diagEndWithoutScope is the wasmtree diagnostic message for an unmatched End.
+	diagEndWithoutScope = "End without matching Block, Loop or If"
+
+	// diagElseOutsideIf is the wasmtree diagnostic message for Else outside an If.
+	diagElseOutsideIf = "Else outside If"
+
+	// diagSecondElse is the wasmtree diagnostic message for a duplicate Else in an If.
+	diagSecondElse = "second Else in If"
+
+	// diagWithoutEndSuffix ends the wasmtree diagnostic message for a block that is never
+	// closed, such as "Loop without End".
+	diagWithoutEndSuffix = " without End"
+
+	// diagBranchDepthPrefix starts the wasmtree diagnostic message for a numeric branch
+	// depth beyond the open blocks.
+	diagBranchDepthPrefix = "branch depth "
+
+	// diagNestingPrefix starts the wasmtree diagnostic message for a body whose blocks nest
+	// deeper than wasmtree.DefaultMaximumNesting.
+	diagNestingPrefix = "block nesting exceeds "
+
+	// decimalDigits lists the characters of a decimal integer literal.
+	decimalDigits = "0123456789"
 )
 
-// openScope is a Block, Loop or If seen by the validator and not yet closed.
-type openScope struct {
-	// mnemonic is the instruction that opened the scope.
-	mnemonic string
-
-	// line is the one-based line within the body where it opened.
-	line int
-
-	// hasElse records whether an If has already seen its Else.
-	hasElse bool
-}
-
-// validator walks a handler body line by line and collects structural problems.
+// validator walks a parsed wasm function tree and collects structural problems.
 type validator struct {
-	// problems collects every problem found, in line order.
-	problems []error
+	// file is the asmast syntax tree for the handler body.
+	file *ast.File
 
-	// scopes is the stack of open scopes, outermost first.
-	scopes []openScope
+	// tree is the wasmtree structured control-flow view of the handler body.
+	tree *wasmtree.Tree
+
+	// enclosingBlocks maps each instruction in tree to the block that directly holds it.
+	enclosingBlocks map[*ast.Instruction]*wasmtree.Block
+
+	// problems collects validation errors and counts any omitted diagnostics.
+	problems bodyast.Problems
 }
 
-// instructionCheck checks one instruction with the given operands at the given line.
-type instructionCheck func(v *validator, line int, mnemonic string, operands []string)
+// instructionCheck checks one instruction inside its enclosing wasmtree block.
+type instructionCheck func(v *validator, line int, block *wasmtree.Block, instruction *ast.Instruction)
 
 var (
 	// instructionChecks maps a mnemonic to the check run when it appears.
 	instructionChecks = map[string]instructionCheck{
-		asmwasm.Block:     (*validator).openScope,
-		asmwasm.Loop:      (*validator).openScope,
-		asmwasm.If:        (*validator).openScope,
-		asmwasm.Else:      (*validator).elseArm,
-		asmwasm.End:       (*validator).closeScope,
 		asmwasm.Call:      (*validator).topLevelCall,
 		asmwasm.Br:        (*validator).branchDepth,
 		asmwasm.BrIf:      (*validator).branchDepth,
@@ -126,51 +150,16 @@ var (
 	}
 )
 
-// openScope records a Block, Loop or If.
-//
-// Takes line (int) which is the line of the instruction.
-// Takes mnemonic (string) which is the opening instruction.
-func (v *validator) openScope(line int, mnemonic string, _ []string) {
-	v.scopes = append(v.scopes, openScope{mnemonic: mnemonic, line: line, hasElse: false})
-}
-
-// elseArm checks that an Else belongs to an open If without an Else.
-//
-// Takes line (int) which is the line of the instruction.
-func (v *validator) elseArm(line int, _ string, _ []string) {
-	if len(v.scopes) == 0 || v.scopes[len(v.scopes)-1].mnemonic != asmwasm.If {
-		v.report(line, "Else outside an If")
-		return
-	}
-	innermost := &v.scopes[len(v.scopes)-1]
-	if innermost.hasElse {
-		v.report(line, "second Else for the If opened at line %d", innermost.line)
-		return
-	}
-	innermost.hasElse = true
-}
-
-// closeScope checks that an End has a scope to close and closes it.
-//
-// Takes line (int) which is the line of the instruction.
-func (v *validator) closeScope(line int, _ string, _ []string) {
-	if len(v.scopes) == 0 {
-		v.report(line, "End with no open Block, Loop or If")
-		return
-	}
-	v.scopes = v.scopes[:len(v.scopes)-1]
-}
-
 // topLevelCall checks that a CALL is not inside any scope.
 //
 // Takes line (int) which is the line of the instruction.
-func (v *validator) topLevelCall(line int, _ string, _ []string) {
-	if len(v.scopes) == 0 {
+// Takes block (*wasmtree.Block) which is the enclosing block.
+func (v *validator) topLevelCall(line int, block *wasmtree.Block, _ *ast.Instruction) {
+	if block.Depth == 0 {
 		return
 	}
-	innermost := v.scopes[len(v.scopes)-1]
-	v.report(line, "CALL inside the %s opened at line %d: Go's wasm assembler allows CALL only at the top level",
-		innermost.mnemonic, innermost.line)
+	v.problems.Report(line, "CALL inside the %s opened at line %d: Go's wasm assembler allows CALL only at the top level",
+		block.Kind, bodyast.Line(v.file, block.Start))
 }
 
 // branchDepth checks that a numeric branch depth targets one of the body's own scopes.
@@ -179,70 +168,119 @@ func (v *validator) topLevelCall(line int, _ string, _ []string) {
 // function, which jumps into the runtime's resume machinery instead of the author's code.
 //
 // Takes line (int) which is the line of the instruction.
-// Takes mnemonic (string) which is Br or BrIf.
-// Takes operands ([]string) which hold the depth.
-func (v *validator) branchDepth(line int, mnemonic string, operands []string) {
-	if len(operands) != 1 || !strings.HasPrefix(operands[0], immediatePrefix) {
+// Takes block (*wasmtree.Block) which is the enclosing block.
+// Takes instruction (*ast.Instruction) which is Br or BrIf.
+func (v *validator) branchDepth(line int, block *wasmtree.Block, instruction *ast.Instruction) {
+	mnemonic := instruction.Mnemonic
+	operands := instruction.Operands
+	if len(operands) != 1 {
+		v.problems.Report(line, "%s takes exactly one branch target operand", mnemonic)
 		return
 	}
-	depth, err := strconv.Atoi(strings.TrimPrefix(operands[0], immediatePrefix))
-	if err != nil || depth < 0 {
-		v.report(line, "%s depth %q is not a non-negative integer", mnemonic, operands[0])
+	if _, isLabel := operands[0].(*ast.LabelReference); isLabel {
 		return
 	}
-	if depth >= len(v.scopes) {
-		v.report(line, "%s $%d escapes the %d enclosing scope(s) of this body", mnemonic, depth, len(v.scopes))
+	depth, ok := bodyast.ImmediateInt64(operands[0])
+	if !ok || depth < 0 {
+		v.problems.Report(line, "%s depth %q is not a non-negative integer", mnemonic, v.file.Text(operands[0]))
+		return
+	}
+	if depth >= int64(block.Depth) {
+		v.problems.Report(line, "%s $%d escapes the %d enclosing scope(s) of this body", mnemonic, depth, block.Depth)
 	}
 }
 
 // unparseable rejects an instruction Go's assembler cannot parse from text.
 //
 // Takes line (int) which is the line of the instruction.
-// Takes mnemonic (string) which is the instruction.
-func (v *validator) unparseable(line int, mnemonic string, _ []string) {
-	v.report(line, "%s cannot be written in a .s file (the assembler panics); use Body.BrTable", mnemonic)
+// Takes instruction (*ast.Instruction) which is the unparseable instruction.
+func (v *validator) unparseable(line int, _ *wasmtree.Block, instruction *ast.Instruction) {
+	v.problems.Report(line, "%s cannot be written in a .s file (the assembler panics); use Body.BrTable", instruction.Mnemonic)
 }
 
 // memoryOffset checks that a load or store has one offset the encoder can write.
 //
 // The offset must be a non-negative 32-bit immediate, a register-relative operand with a
-// non-negative offset, or an argument slot.
+// non-negative 32-bit offset, or a non-negative argument slot.
 //
 // Takes line (int) which is the line of the instruction.
 // Takes mnemonic (string) which is the load or store.
-// Takes operands ([]string) which are the instruction operands.
-func (v *validator) memoryOffset(line int, mnemonic string, operands []string) {
+// Takes operands ([]ast.Operand) which are the instruction operands.
+func (v *validator) memoryOffset(line int, mnemonic string, operands []ast.Operand) {
 	if len(operands) != 1 {
-		v.report(line, "%s needs exactly one offset operand, such as $0 (the assembler panics without one)", mnemonic)
+		v.problems.Report(line, "%s needs exactly one offset operand, such as $0 (the assembler panics without one)", mnemonic)
 		return
 	}
 	operand := operands[0]
-	if strings.HasSuffix(operand, framePointerSuffix) {
-		return
-	}
-	if text, isImmediate := strings.CutPrefix(operand, immediatePrefix); isImmediate {
-		offset, err := strconv.ParseInt(text, 0, 64)
-		if err != nil || offset < 0 || offset > math.MaxUint32 {
-			v.report(line, "%s offset %s is not an integer from 0 to %d", mnemonic, operand, uint64(math.MaxUint32))
+	text := v.file.Text(operand)
+	switch typed := operand.(type) {
+	case *ast.Immediate:
+		signed := bodyast.Signed(typed.Value)
+		if signed < 0 || typed.Value > math.MaxUint32 {
+			v.problems.Report(line, "%s offset %s is not an integer from 0 to %d", mnemonic, text, uint64(math.MaxUint32))
 		}
-		return
-	}
-	if strings.HasPrefix(operand, "-") {
-		v.report(line, "%s offset %s is negative (the encoder panics)", mnemonic, operand)
+	case *ast.Memory:
+		if typed.OffsetValue < 0 {
+			v.problems.Report(line, "%s offset %s is negative (the encoder panics)", mnemonic, text)
+			return
+		}
+		if typed.Pseudo != pseudoFramePointer && typed.OffsetValue > math.MaxUint32 {
+			v.problems.Report(line, "%s offset %s is not an integer from 0 to %d", mnemonic, text, uint64(math.MaxUint32))
+		}
+	default:
+		v.problems.Report(line, "%s offset %s is not an integer from 0 to %d", mnemonic, text, uint64(math.MaxUint32))
 	}
 }
 
-// vectorStore checks that a V128Store carries its offset as a valid second operand.
+// vectorStore checks that a V128Store carries $0 as its first operand and a valid offset
+// as its second operand.
 //
 // Takes line (int) which is the line of the instruction.
-// Takes mnemonic (string) which is V128Store.
-// Takes operands ([]string) which are the instruction operands.
-func (v *validator) vectorStore(line int, mnemonic string, operands []string) {
+// Takes instruction (*ast.Instruction) which is V128Store.
+func (v *validator) vectorStore(line int, _ *wasmtree.Block, instruction *ast.Instruction) {
+	mnemonic := instruction.Mnemonic
+	operands := instruction.Operands
 	if len(operands) != laneOperandCount {
 		v.twoOperands(line, mnemonic, operands)
 		return
 	}
+	v.checkZeroPlaceholder(line, mnemonic, operands[0])
 	v.memoryOffset(line, mnemonic, operands[1:])
+}
+
+// laneOperation checks that a SIMD lane extract/replace instruction uses two operands
+// ($0, $lane) with a lane index in range for the vector shape.
+//
+// Takes line (int) which is the line of the instruction.
+// Takes mnemonic (string) which is the lane instruction.
+// Takes operands ([]ast.Operand) which are the instruction operands.
+func (v *validator) laneOperation(line int, mnemonic string, operands []ast.Operand) {
+	if len(operands) != laneOperandCount {
+		v.twoOperands(line, mnemonic, operands)
+		return
+	}
+	v.checkZeroPlaceholder(line, mnemonic, operands[0])
+	laneCount := laneCountForMnemonic(mnemonic)
+	if laneCount == 0 {
+		return
+	}
+	lane, ok := bodyast.ImmediateInt64(operands[1])
+	if !ok || lane < 0 || lane >= int64(laneCount) {
+		v.problems.Report(line, "%s lane %s is outside [0, %d]", mnemonic, v.file.Text(operands[1]), laneCount-1)
+	}
+}
+
+// checkZeroPlaceholder verifies that the leading placeholder operand of a two-operand
+// lane or V128Store instruction is $0.
+//
+// Takes line (int) which is the line of the instruction.
+// Takes mnemonic (string) which is the instruction name.
+// Takes operand (ast.Operand) which is the first operand.
+func (v *validator) checkZeroPlaceholder(line int, mnemonic string, operand ast.Operand) {
+	value, ok := bodyast.ImmediateInt64(operand)
+	if !ok || value != 0 {
+		v.problems.Report(line, "%s first operand %s must be $0", mnemonic, v.file.Text(operand))
+	}
 }
 
 // twoOperands checks that a lane or V128Store instruction carries its immediate in the
@@ -250,120 +288,227 @@ func (v *validator) vectorStore(line int, mnemonic string, operands []string) {
 //
 // Takes line (int) which is the line of the instruction.
 // Takes mnemonic (string) which is the instruction.
-// Takes operands ([]string) which are the instruction operands.
-func (v *validator) twoOperands(line int, mnemonic string, operands []string) {
+// Takes operands ([]ast.Operand) which are the instruction operands.
+func (v *validator) twoOperands(line int, mnemonic string, operands []ast.Operand) {
 	if len(operands) != laneOperandCount {
-		v.report(line, "%s needs two operands ($0, $immediate): with one the encoder silently uses 0", mnemonic)
+		v.problems.Report(line, "%s needs two operands ($0, $immediate): with one the encoder silently uses 0", mnemonic)
 	}
 }
 
 // constantHalves checks that a V128Const carries both 64-bit halves, low then high.
 //
 // Takes line (int) which is the line of the instruction.
-// Takes mnemonic (string) which is V128Const.
-// Takes operands ([]string) which hold the halves.
-func (v *validator) constantHalves(line int, mnemonic string, operands []string) {
-	if len(operands) != laneOperandCount {
-		v.report(line, "%s needs two operands ($low, $high): the encoder reads the high half from the second", mnemonic)
+// Takes instruction (*ast.Instruction) which is V128Const.
+func (v *validator) constantHalves(line int, _ *wasmtree.Block, instruction *ast.Instruction) {
+	if len(instruction.Operands) != laneOperandCount {
+		v.problems.Report(line, "%s needs two operands ($low, $high): the encoder reads the high half from the second", instruction.Mnemonic)
 	}
 }
 
-// floatLiteral checks that a float constant is written as a float literal.
+// floatLiteral checks that a float constant is written as a float literal rather than a
+// bare or parenthesised integer literal.
 //
 // Takes line (int) which is the line of the instruction.
-// Takes mnemonic (string) which is F32Const or F64Const.
-// Takes operands ([]string) which hold the constant.
-func (v *validator) floatLiteral(line int, mnemonic string, operands []string) {
+// Takes instruction (*ast.Instruction) which is F32Const or F64Const.
+func (v *validator) floatLiteral(line int, _ *wasmtree.Block, instruction *ast.Instruction) {
+	mnemonic := instruction.Mnemonic
+	operands := instruction.Operands
 	if len(operands) != 1 {
-		v.report(line, "%s takes exactly one operand", mnemonic)
+		v.problems.Report(line, "%s takes exactly one operand", mnemonic)
 		return
 	}
-	if _, err := strconv.ParseInt(strings.TrimPrefix(operands[0], immediatePrefix), 0, 64); err == nil {
-		v.report(line, "%s %s is an integer literal (the assembler panics); write $(%s.0)",
-			mnemonic, operands[0], strings.TrimPrefix(operands[0], immediatePrefix))
-	}
-}
-
-// check runs the checks that apply to one line of the body.
-//
-// Takes line (int) which is the one-based line number.
-// Takes text (string) which is the raw line.
-func (v *validator) check(line int, text string) {
-	mnemonic, operands, ok := parseInstruction(text)
+	immediate, ok := operands[0].(*ast.Immediate)
 	if !ok {
 		return
 	}
-	if instruction, found := instructionChecks[mnemonic]; found {
-		instruction(v, line, mnemonic, operands)
+	text := v.file.Text(immediate)
+	if !isDecimalIntegerText(text) {
+		v.problems.Report(line, "%s %s is an integer literal (the assembler panics); write a float literal such as $(1.0)",
+			mnemonic, text)
+		return
+	}
+	v.problems.Report(line, "%s %s is an integer literal (the assembler panics); write $(%d.0)",
+		mnemonic, text, bodyast.Signed(immediate.Value))
+}
+
+// checkStatement validates an instruction in a function block.
+//
+// checkTreeDiagnostics handles structural errors in Block, Loop, If, Else and End.
+//
+// Takes line (int) which is the one-based line number.
+// Takes statement (ast.Statement) which is the parsed statement.
+func (v *validator) checkStatement(line int, statement ast.Statement) {
+	instruction, isInstruction := statement.(*ast.Instruction)
+	if !isInstruction {
+		return
+	}
+	block, inTree := v.enclosingBlocks[instruction]
+	if !inTree {
+		return
+	}
+	mnemonic := instruction.Mnemonic
+	if check, found := instructionChecks[mnemonic]; found {
+		check(v, line, block, instruction)
 		return
 	}
 	if _, found := memoryInstructions[mnemonic]; found {
-		v.memoryOffset(line, mnemonic, operands)
+		v.memoryOffset(line, mnemonic, instruction.Operands)
 		return
 	}
 	if replacement, found := misencodedInstructions[mnemonic]; found {
-		v.report(line, "%s is encoded without its immediates and makes an invalid module; use %s",
+		v.problems.Report(line, "%s is encoded without its immediates and makes an invalid module; use %s",
 			mnemonic, replacement)
 		return
 	}
 	for _, suffix := range laneSuffixes {
 		if strings.HasSuffix(mnemonic, suffix) {
-			v.twoOperands(line, mnemonic, operands)
+			v.laneOperation(line, mnemonic, instruction.Operands)
 			return
 		}
 	}
 }
 
-// report records a problem at a line.
+// checkTreeDiagnostics converts every error-severity wasmtree diagnostic into a handler
+// validation problem, rewording the scope diagnostics it recognises.
 //
-// Takes line (int) which is the one-based line number.
-// Takes format (string) which is the fmt format of the message.
-// Takes arguments (...any) which are the format arguments.
-func (v *validator) report(line int, format string, arguments ...any) {
-	v.problems = append(v.problems, fmt.Errorf("%w: line %d: %s", asmgen.ErrHandlerValidation, line, fmt.Sprintf(format, arguments...)))
+// Numeric branch depth diagnostics are skipped because branchDepth reports every such
+// depth, and more strictly, with the enclosing scope count.
+//
+// Takes diagnostics (diag.List) which holds the wasmtree diagnostics.
+func (v *validator) checkTreeDiagnostics(diagnostics diag.List) {
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Severity != diag.SeverityError {
+			continue
+		}
+		line := bodyast.DiagnosticLine(diagnostic)
+		message := diagnostic.Message
+		switch {
+		case message == diagEndWithoutScope:
+			v.problems.Report(line, "End with no open Block, Loop or If")
+		case message == diagElseOutsideIf:
+			v.problems.Report(line, "Else outside an If")
+		case message == diagSecondElse:
+			v.problems.Report(line, "second Else for the If opened at line %d", v.enclosingIfLine(line))
+		case strings.HasSuffix(message, diagWithoutEndSuffix):
+			v.problems.Report(line, "%s is never closed with End", strings.TrimSuffix(message, diagWithoutEndSuffix))
+		case strings.HasPrefix(message, diagNestingPrefix):
+			v.problems.Report(line, "blocks nest deeper than %d levels", wasmtree.DefaultMaximumNesting)
+		case strings.HasPrefix(message, diagBranchDepthPrefix):
+			continue
+		default:
+			v.problems.Report(line, "%s", message)
+		}
+	}
 }
 
-// validateBody checks a handler body and returns every structural problem found.
+// enclosingIfLine finds the opening line of the innermost If block enclosing targetLine.
+//
+// Takes targetLine (int) which is the one-based body line of a duplicate Else.
+//
+// Returns int which is the opening line of that If block, or 1 if not found.
+func (v *validator) enclosingIfLine(targetLine int) int {
+	bestDepth := -1
+	bestLine := 1
+	wasmtree.Walk(v.tree.Root, func(block *wasmtree.Block) {
+		if block.Kind != wasmtree.KindIf || block.Start == nil {
+			return
+		}
+		startLine := bodyast.Line(v.file, block.Start)
+		if startLine > targetLine {
+			return
+		}
+		if block.End != nil && bodyast.Line(v.file, block.End) < targetLine {
+			return
+		}
+		if block.Depth > bestDepth {
+			bestDepth = block.Depth
+			bestLine = startLine
+		}
+	})
+	return bestLine
+}
+
+// validateBody checks the emitted handler body for wasm control-flow and operand errors.
+//
+// Excess problems are counted in a final summary.
 //
 // Takes body (string) which is the handler text after its TEXT directive.
 //
-// Returns error which joins the problems, or nil when there are none.
-func validateBody(body string) error {
-	walker := &validator{problems: nil, scopes: nil}
-	for index, text := range strings.Split(body, "\n") {
-		walker.check(index+1, text)
+// Returns error which wraps asmgen.ErrHandlerValidation for body problems or
+// asmgen.ErrCancelled and the context's cause on cancellation.
+func validateBody(ctx context.Context, body string) error {
+	file, err := bodyast.Parse(ctx, "wasm", body)
+	if err != nil {
+		return err
 	}
-	for _, unclosed := range walker.scopes {
-		walker.report(unclosed.line, "%s is never closed with End", unclosed.mnemonic)
+	trees := wasmtree.Build(file)
+	if len(trees) != 1 {
+		return fmt.Errorf("%w: handler body resolves to %d wasm functions, want exactly 1 (a body must not contain TEXT directives)",
+			asmgen.ErrHandlerValidation, len(trees))
 	}
-	return errors.Join(walker.problems...)
+	walker := newValidator(file, trees[0])
+	walker.checkTreeDiagnostics(walker.tree.Diagnostics)
+	if err := bodyast.EachStatement(ctx, file, walker.checkStatement); err != nil {
+		return err
+	}
+	return walker.problems.Err()
 }
 
-// parseInstruction splits an instruction line into its mnemonic and operands.
+// newValidator creates a validator for one wasm function tree, indexing the block that
+// holds each of its instructions.
 //
-// Takes text (string) which is one raw line of the body.
+// Takes file (*ast.File) which is the parsed handler body.
+// Takes tree (*wasmtree.Tree) which is the function tree built from file.
 //
-// Returns string which is the mnemonic.
-// Returns []string which are the trimmed operands, nil when there are none.
-// Returns bool which is false for blank lines, comments, labels and preprocessor lines.
-func parseInstruction(text string) (string, []string, bool) {
-	if index := strings.Index(text, commentMarker); index >= 0 {
-		text = text[:index]
+// Returns *validator which is ready to check statements.
+func newValidator(file *ast.File, tree *wasmtree.Tree) *validator {
+	enclosingBlocks := make(map[*ast.Instruction]*wasmtree.Block)
+	wasmtree.Walk(tree.Root, func(block *wasmtree.Block) {
+		for _, instruction := range block.Instructions {
+			enclosingBlocks[instruction] = block
+		}
+	})
+	return &validator{file: file, tree: tree, enclosingBlocks: enclosingBlocks, problems: bodyast.Problems{}}
+}
+
+// isDecimalIntegerText reports whether an immediate operand is written as a decimal
+// integer, optionally signed or parenthesised, such as $16, $-1 or $(0).
+//
+// Takes text (string) which is the operand source text.
+//
+// Returns bool which is false for hexadecimal, octal, binary, character and expression
+// operands.
+func isDecimalIntegerText(text string) bool {
+	digits := strings.TrimPrefix(text, "$")
+	if inner, found := strings.CutPrefix(digits, "("); found {
+		digits, found = strings.CutSuffix(inner, ")")
+		if !found {
+			return false
+		}
 	}
-	text = strings.TrimSpace(text)
-	if text == "" || strings.HasSuffix(text, ":") || strings.HasPrefix(text, "#") {
-		return "", nil, false
+	digits = strings.TrimLeft(digits, "+-")
+	if digits == "" || (len(digits) > 1 && digits[0] == '0') {
+		return false
 	}
-	mnemonic, rest := text, ""
-	if index := strings.IndexAny(text, " \t"); index >= 0 {
-		mnemonic, rest = text[:index], strings.TrimSpace(text[index+1:])
+	return strings.Trim(digits, decimalDigits) == ""
+}
+
+// laneCountForMnemonic returns the number of SIMD lanes for a lane instruction prefix.
+//
+// Takes mnemonic (string) which is the SIMD lane instruction name.
+//
+// Returns int which is 16, 8, 4, 2, or 0 for unrecognised prefixes.
+func laneCountForMnemonic(mnemonic string) int {
+	switch {
+	case strings.HasPrefix(mnemonic, "I8x16"):
+		return laneCountByte
+	case strings.HasPrefix(mnemonic, "I16x8"):
+		return laneCountHalfword
+	case strings.HasPrefix(mnemonic, "I32x4"), strings.HasPrefix(mnemonic, "F32x4"):
+		return laneCountWord
+	case strings.HasPrefix(mnemonic, "I64x2"), strings.HasPrefix(mnemonic, "F64x2"):
+		return laneCountDoubleword
+	default:
+		return 0
 	}
-	if rest == "" {
-		return mnemonic, nil, true
-	}
-	operands := strings.Split(rest, ",")
-	for index := range operands {
-		operands[index] = strings.TrimSpace(operands[index])
-	}
-	return mnemonic, operands, true
 }

@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -50,12 +51,19 @@ func vbit(dst, a, b, c *[16]byte)
 func vbif(dst, a, b, c *[16]byte)
 func madd(a, b, c int64) int64
 func msub(a, b, c int64) int64
+func bic(a, b, c int64) int64
+func sub(a, b, c int64) int64
+func sdiv(a, b, c int64) int64
+func udiv(a, b, c int64) int64
+func csel(a, b, c int64) int64
 func csinc(a, b, c int64) int64
 func csneg(a, b, c int64) int64
 func ror(a, b, c int64) int64
 func clz(a, b, c int64) int64
 func rbit(a, b, c int64) int64
 func rev(a, b, c int64) int64
+func fsubd(a, b, c float64) float64
+func fdivd(a, b, c float64) float64
 func fmaddd(a, b, c float64) float64
 func fmsubd(a, b, c float64) float64
 func fnmsubd(a, b, c float64) float64
@@ -113,6 +121,12 @@ func main() {
 	check("VBIF", vector(vbif, int32s(0x11, 0x22, 0x33, 0x44), mask, int32s(0x55, 0x66, 0x77, 0x88)), *int32s(0x55, 0x22, 0x37, 0x44))
 	check("MADD", madd(100, 7, 3), 100+3*7)
 	check("MSUB", msub(100, 7, 3), 100-3*7)
+	check("BIC", bic(0xff, 0x0f, 0), 0xf0)
+	check("SUB", sub(10, 3, 0), 7)
+	check("SDIV", sdiv(-20, 4, 0), -5)
+	check("UDIV", udiv(20, 4, 0), 5)
+	check("CSEL taken", csel(1, 2, 5), 5)
+	check("CSEL not taken", csel(3, 2, 5), 2)
 	check("CSINC taken", csinc(1, 2, 5), 5)
 	check("CSINC not taken", csinc(3, 2, 5), 2+1)
 	check("CSNEG taken", csneg(1, 2, 5), 5)
@@ -121,6 +135,8 @@ func main() {
 	check("CLZ", clz(0x00ff, 0, 0), int64(bits.LeadingZeros64(0x00ff)))
 	check("RBIT", rbit(1, 0, 0), int64(bits.Reverse64(1)))
 	check("REV", rev(0x0102030405060708, 0, 0), int64(bits.ReverseBytes64(0x0102030405060708)))
+	check("FSUBD", fsubd(10, 3, 0), 7.0)
+	check("FDIVD", fdivd(20, 4, 0), 5.0)
 	check("FMADDD", fmaddd(100, 7, 3), 100+3*7.0)
 	check("FMSUBD", fmsubd(100, 7, 3), 100-3*7.0)
 	check("FNMSUBD", fnmsubd(100, 7, 3), 3*7.0-100)
@@ -150,11 +166,14 @@ func TestDocumentedOperandOrderHoldsWhenExecuted(t *testing.T) {
 	if err != nil {
 		t.Skip("go tool not found in PATH")
 	}
-	emulator, err := exec.LookPath("qemu-aarch64-static")
-	if err != nil {
-		emulator, err = exec.LookPath("qemu-aarch64")
+	var emulator string
+	if runtime.GOOS != "linux" || runtime.GOARCH != "arm64" {
+		emulator, err = exec.LookPath("qemu-aarch64-static")
 		if err != nil {
-			t.Skip("no qemu-aarch64 emulator in PATH")
+			emulator, err = exec.LookPath("qemu-aarch64")
+			if err != nil {
+				t.Skip("no qemu-aarch64 emulator in PATH")
+			}
 		}
 	}
 	vectorKernel := func(name string, operation string) string {
@@ -190,12 +209,19 @@ func TestDocumentedOperandOrderHoldsWhenExecuted(t *testing.T) {
 		vectorKernel("vbif", asmarm64.OperationVectorBitwiseInsertIfFalse+" V2.B16, V1.B16, V0.B16"),
 		integerKernel("madd", asmarm64.OperationMultiplyAdd+" R2, R1, R3, R4"),
 		integerKernel("msub", asmarm64.OperationMultiplySubtract+" R2, R1, R3, R4"),
-		integerKernel("csinc", "CMP R2, R1", asmarm64.OperationConditionalSelectIncrement+" LT, R3, R2, R4"),
-		integerKernel("csneg", "CMP R2, R1", asmarm64.OperationConditionalSelectNegate+" LT, R3, R2, R4"),
+		integerKernel("bic", asmarm64.OperationBitwiseAndNot+" R2, R1, R4"),
+		integerKernel("sub", asmarm64.OperationSubtract+" R2, R1, R4"),
+		integerKernel("sdiv", asmarm64.OperationSignedDivide+" R2, R1, R4"),
+		integerKernel("udiv", asmarm64.OperationUnsignedDivide+" R2, R1, R4"),
+		integerKernel("csel", asmarm64.OperationCompare+" R2, R1", asmarm64.OperationConditionalSelect+" LT, R3, R2, R4"),
+		integerKernel("csinc", asmarm64.OperationCompare+" R2, R1", asmarm64.OperationConditionalSelectIncrement+" LT, R3, R2, R4"),
+		integerKernel("csneg", asmarm64.OperationCompare+" R2, R1", asmarm64.OperationConditionalSelectNegate+" LT, R3, R2, R4"),
 		integerKernel("ror", asmarm64.OperationRotateRight+" R2, R1, R4"),
 		integerKernel("clz", asmarm64.OperationCountLeadingZeros+" R1, R4"),
 		integerKernel("rbit", asmarm64.OperationReverseBits+" R1, R4"),
 		integerKernel("rev", asmarm64.OperationReverseBytes+" R1, R4"),
+		floatKernel("fsubd", asmarm64.OperationFloatSubtractScalarDouble+" F2, F1, F4"),
+		floatKernel("fdivd", asmarm64.OperationFloatDivideScalarDouble+" F2, F1, F4"),
 		floatKernel("fmaddd", asmarm64.OperationFloatMultiplyAddScalarDouble+" F2, F1, F3, F4"),
 		floatKernel("fmsubd", asmarm64.OperationFloatMultiplySubtractScalarDouble+" F2, F1, F3, F4"),
 		floatKernel("fnmsubd", asmarm64.OperationFloatNegatedMultiplySubtractScalarDouble+" F2, F1, F3, F4"),
@@ -211,13 +237,20 @@ func TestDocumentedOperandOrderHoldsWhenExecuted(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(directory, "main.go"), []byte(executionProgram), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(directory, "kernels_arm64.s"), []byte(strings.Join(kernels, "\n")), 0o600))
 
-	build := exec.CommandContext(t.Context(), goBinary, "build", "-o", "probe", ".")
+	build := exec.CommandContext(t.Context(), goBinary, "build", "-buildvcs=false", "-o", "probe", ".")
 	build.Dir = directory
 	build.Env = append(os.Environ(), "GOWORK=off", "GOOS=linux", "GOARCH=arm64")
 	output, err := build.CombinedOutput()
 	require.NoErrorf(t, err, "building the probe failed:\n%s", output)
 
-	output, err = exec.CommandContext(t.Context(), emulator, filepath.Join(directory, "probe")).CombinedOutput()
+	probePath := filepath.Join(directory, "probe")
+	var run *exec.Cmd
+	if emulator == "" {
+		run = exec.CommandContext(t.Context(), probePath)
+	} else {
+		run = exec.CommandContext(t.Context(), emulator, probePath)
+	}
+	output, err = run.CombinedOutput()
 	require.NoErrorf(t, err, "running the probe failed:\n%s", output)
 	require.Equal(t, "PASS\n", string(output))
 }

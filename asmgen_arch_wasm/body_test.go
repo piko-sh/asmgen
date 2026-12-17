@@ -89,7 +89,7 @@ func TestBodyEmitsBalancedStructuredControl(t *testing.T) {
 			testCase.emit(NewBody(emitter))
 			require.NoError(t, emitter.Err())
 			assert.Equal(t, testCase.expected, emitter.String())
-			require.NoError(t, validateBody(emitter.String()))
+			require.NoError(t, validateBody(t.Context(), emitter.String()))
 		})
 	}
 }
@@ -134,6 +134,31 @@ func TestBodyRecordsMistakesOnTheEmitter(t *testing.T) {
 			emit:    func(body *Body) { body.StoreResult(signature, "ret", func() {}) },
 			wantErr: `storing result: asmgen: unknown signature slot: "ret"`,
 		},
+		{
+			name:    "nil block callback",
+			emit:    func(body *Body) { body.Block("done", nil) },
+			wantErr: `Block "done" requires a non-nil contents callback`,
+		},
+		{
+			name:    "nil loop callback",
+			emit:    func(body *Body) { body.Loop("next", nil) },
+			wantErr: `Loop "next" requires a non-nil contents callback`,
+		},
+		{
+			name:    "nil if callback",
+			emit:    func(body *Body) { body.If("cond", nil) },
+			wantErr: `If "cond" requires a non-nil contents callback`,
+		},
+		{
+			name:    "nil if-else callback",
+			emit:    func(body *Body) { body.IfElse("cond", func() {}, nil) },
+			wantErr: `IfElse "cond" requires non-nil then and otherwise callbacks`,
+		},
+		{
+			name:    "nil store result callback",
+			emit:    func(body *Body) { body.StoreResult(signature, "a_base", nil) },
+			wantErr: `storing result "a_base" requires a non-nil value callback`,
+		},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -154,12 +179,14 @@ func TestFrameAccessorsPickTheMnemonicForTheSlotKind(t *testing.T) {
 			{Name: "flag", Kind: asmgen.ParameterByte}, {Name: "single", Kind: asmgen.ParameterFloat32},
 			{Name: "double", Kind: asmgen.ParameterFloat64}, {Name: "signed", Kind: asmgen.ParameterInt8},
 			{Name: "half", Kind: asmgen.ParameterWord16}, {Name: "signedHalf", Kind: asmgen.ParameterInt16},
+			{Name: "signedWord", Kind: asmgen.ParameterInt32},
 		},
 		[]asmgen.Parameter{
 			{Name: "r1", Kind: asmgen.ParameterWord}, {Name: "r2", Kind: asmgen.ParameterWord32},
 			{Name: "r3", Kind: asmgen.ParameterByte}, {Name: "r4", Kind: asmgen.ParameterFloat32},
 			{Name: "r5", Kind: asmgen.ParameterFloat64}, {Name: "r6", Kind: asmgen.ParameterInt8},
 			{Name: "r7", Kind: asmgen.ParameterWord16}, {Name: "r8", Kind: asmgen.ParameterInt16},
+			{Name: "r9", Kind: asmgen.ParameterInt32},
 		},
 	)
 	require.NoError(t, err)
@@ -170,14 +197,15 @@ func TestFrameAccessorsPickTheMnemonicForTheSlotKind(t *testing.T) {
 		result   string
 		store    string
 	}{
-		{name: "word", argument: "word", load: "\tI64Load word+0(FP)\n", result: "r1", store: "\tI64Store r1+40(FP)\n"},
-		{name: "word32", argument: "narrow", load: "\tI32Load narrow+8(FP)\n", result: "r2", store: "\tI32Store r2+48(FP)\n"},
-		{name: "byte", argument: "flag", load: "\tI32Load8U flag+12(FP)\n", result: "r3", store: "\tI32Store8 r3+52(FP)\n"},
-		{name: "float32", argument: "single", load: "\tF32Load single+16(FP)\n", result: "r4", store: "\tF32Store r4+56(FP)\n"},
-		{name: "float64", argument: "double", load: "\tF64Load double+24(FP)\n", result: "r5", store: "\tF64Store r5+64(FP)\n"},
-		{name: "int8", argument: "signed", load: "\tI32Load8S signed+32(FP)\n", result: "r6", store: "\tI32Store8 r6+72(FP)\n"},
-		{name: "word16", argument: "half", load: "\tI32Load16U half+34(FP)\n", result: "r7", store: "\tI32Store16 r7+74(FP)\n"},
-		{name: "int16", argument: "signedHalf", load: "\tI32Load16S signedHalf+36(FP)\n", result: "r8", store: "\tI32Store16 r8+76(FP)\n"},
+		{name: "word", argument: "word", load: "\tI64Load word+0(FP)\n", result: "r1", store: "\tI64Store r1+48(FP)\n"},
+		{name: "word32", argument: "narrow", load: "\tI32Load narrow+8(FP)\n", result: "r2", store: "\tI32Store r2+56(FP)\n"},
+		{name: "byte", argument: "flag", load: "\tI32Load8U flag+12(FP)\n", result: "r3", store: "\tI32Store8 r3+60(FP)\n"},
+		{name: "float32", argument: "single", load: "\tF32Load single+16(FP)\n", result: "r4", store: "\tF32Store r4+64(FP)\n"},
+		{name: "float64", argument: "double", load: "\tF64Load double+24(FP)\n", result: "r5", store: "\tF64Store r5+72(FP)\n"},
+		{name: "int8", argument: "signed", load: "\tI32Load8S signed+32(FP)\n", result: "r6", store: "\tI32Store8 r6+80(FP)\n"},
+		{name: "word16", argument: "half", load: "\tI32Load16U half+34(FP)\n", result: "r7", store: "\tI32Store16 r7+82(FP)\n"},
+		{name: "int16", argument: "signedHalf", load: "\tI32Load16S signedHalf+36(FP)\n", result: "r8", store: "\tI32Store16 r8+84(FP)\n"},
+		{name: "int32", argument: "signedWord", load: "\tI32Load signedWord+40(FP)\n", result: "r9", store: "\tI32Store r9+88(FP)\n"},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {

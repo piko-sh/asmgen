@@ -65,6 +65,7 @@ func TestLabelsRecordInvalidPrefixesAndStems(t *testing.T) {
 		{name: "stem with whitespace", prefix: "dot", stems: []string{"a b"}, wantErr: []string{`stem "a b"`}},
 		{name: "stem with punctuation", prefix: "dot", stems: []string{"a:b"}, wantErr: []string{`stem "a:b"`}},
 		{name: "empty prefix", prefix: "", stems: []string{"loop"}, wantErr: []string{`prefix ""`}},
+		{name: "leading digit prefix", prefix: "1dot", stems: []string{"loop"}, wantErr: []string{`prefix "1dot"`}},
 		{name: "every problem is kept", prefix: "x y", stems: []string{"", "ok"}, wantErr: []string{`prefix "x y"`, `stem ""`}},
 	}
 	for _, testCase := range testCases {
@@ -84,4 +85,14 @@ func TestLabelsRecordInvalidPrefixesAndStems(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLabelsZeroValueRecordsItsEmptyPrefix(t *testing.T) {
+	t.Parallel()
+
+	var labels Labels
+	assert.Equal(t, "_loop", labels.New("loop"))
+	assert.Equal(t, "_loop_2", labels.New("loop"))
+	require.ErrorIs(t, labels.Err(), ErrInvalidLabel)
+	assert.ErrorContains(t, labels.Err(), `prefix ""`)
 }

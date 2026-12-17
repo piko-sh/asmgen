@@ -19,6 +19,7 @@
 package asmgen
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"testing"
@@ -46,7 +47,7 @@ func TestMemoryFileSystemKeepsPrivateCopies(t *testing.T) {
 			fileSystem := NewMemoryFileSystem()
 			for path, content := range testCase.writes {
 				data := []byte(content)
-				require.NoError(t, fileSystem.WriteFile(path, data))
+				require.NoError(t, fileSystem.WriteFile(t.Context(), path, data))
 				data[0] = 'X'
 			}
 			data, ok := fileSystem.File(testCase.lookup)
@@ -62,17 +63,47 @@ func TestMemoryFileSystemReadFile(t *testing.T) {
 	t.Parallel()
 
 	fileSystem := NewMemoryFileSystem()
-	require.NoError(t, fileSystem.WriteFile("a.s", []byte("one")))
+	require.NoError(t, fileSystem.WriteFile(t.Context(), "a.s", []byte("one")))
 
-	data, err := fileSystem.ReadFile("a.s")
+	data, err := fileSystem.ReadFile(t.Context(), "a.s")
 	require.NoError(t, err)
 	assert.Equal(t, "one", string(data))
 	data[0] = 'X'
-	again, err := fileSystem.ReadFile("a.s")
+	again, err := fileSystem.ReadFile(t.Context(), "a.s")
 	require.NoError(t, err)
 	assert.Equal(t, "one", string(again), "ReadFile must return a private copy")
 
-	_, err = fileSystem.ReadFile("missing.s")
+	_, err = fileSystem.ReadFile(t.Context(), "missing.s")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, fs.ErrNotExist))
+
+	var zero MemoryFileSystem
+	require.NoError(t, zero.WriteFile(t.Context(), "sub/../clean.s", []byte("ok")))
+	cleaned, err := zero.ReadFile(t.Context(), "clean.s")
+	require.NoError(t, err)
+	assert.Equal(t, "ok", string(cleaned))
+
+	for _, badPath := range []string{"", ".", "sub/", "../escape.s", "/abs.s"} {
+		require.ErrorIs(t, zero.WriteFile(t.Context(), badPath, []byte("x")), ErrInvalidPath, badPath)
+		_, err = zero.ReadFile(t.Context(), badPath)
+		require.ErrorIs(t, err, ErrInvalidPath, badPath)
+	}
+}
+
+func TestMemoryFileSystemStopsWhenTheContextEnds(t *testing.T) {
+	t.Parallel()
+
+	fileSystem := NewMemoryFileSystem()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cause := errors.New("stopped")
+	cancel(cause)
+
+	err := fileSystem.WriteFile(ctx, "a.s", []byte("one"))
+	require.ErrorIs(t, err, ErrCancelled)
+	require.ErrorIs(t, err, cause)
+	assert.Empty(t, fileSystem.Paths())
+
+	_, err = fileSystem.ReadFile(ctx, "a.s")
+	require.ErrorIs(t, err, ErrCancelled)
+	require.ErrorIs(t, err, cause)
 }

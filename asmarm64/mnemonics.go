@@ -16,10 +16,6 @@
 // oppression. We built this to empower people, not to enable those who would
 // strip others of their rights and dignity.
 
-// Package asmarm64 exports Plan 9 ARM64 mnemonic and directive constants.
-//
-// Instruction constants use the Operation prefix. Assembler directives use the Directive
-// prefix. The earlier Instruction names remain as deprecated aliases.
 package asmarm64
 
 const (
@@ -33,23 +29,17 @@ const (
 	// skips the frame.
 	DirectiveNoLocalPointers = "NO_LOCAL_POINTERS"
 
-	// InstructionNoLocalPointers is the NO_LOCAL_POINTERS funcdata directive.
-	//
-	// Deprecated: use DirectiveNoLocalPointers.
-	InstructionNoLocalPointers = DirectiveNoLocalPointers
-
 	// OperationAdd is the ADD mnemonic: integer addition.
 	OperationAdd = "ADD"
 
-	// OperationArithmeticShiftRight is the ASR mnemonic: arithmetic (sign-preserving) right
-	// shift.
+	// OperationArithmeticShiftRight shifts Rn right with sign extension into Rd. Use ASR Rm,
+	// Rn, Rd for a register count or ASR $n, Rn, Rd for an immediate.
 	OperationArithmeticShiftRight = "ASR"
 
 	// OperationBitwiseAnd is the AND mnemonic: bitwise conjunction.
 	OperationBitwiseAnd = "AND"
 
-	// OperationBitwiseAndNot is the BIC mnemonic: bitwise AND with the second operand
-	// inverted (bit-clear).
+	// OperationBitwiseAndNot computes Rd = Rn &^ Rm in BIC Rm, Rn, Rd.
 	OperationBitwiseAndNot = "BIC"
 
 	// OperationBitwiseOr is the ORR mnemonic: bitwise inclusive OR.
@@ -95,7 +85,8 @@ const (
 	// OperationBranchIfNotEqual is the BNE mnemonic: branch if the equality flag is clear.
 	OperationBranchIfNotEqual = "BNE"
 
-	// OperationCompare is the CMP mnemonic: compare two values and set the condition flags.
+	// OperationCompare sets flags for Rn minus Rm in CMP Rm, Rn or Rn minus imm in CMP $imm,
+	// Rn.
 	OperationCompare = "CMP"
 
 	// OperationCompareAndBranchIfNotZero is the CBNZ mnemonic: branch when the operand is
@@ -106,8 +97,8 @@ const (
 	// zero.
 	OperationCompareAndBranchIfZero = "CBZ"
 
-	// OperationConditionalSelect is the CSEL mnemonic: pick one of two source registers
-	// based on a condition flag.
+	// OperationConditionalSelect writes Rn to Rd when cond holds and Rm otherwise in CSEL
+	// cond, Rn, Rm, Rd.
 	OperationConditionalSelect = "CSEL"
 
 	// OperationConditionalSet is the CSET mnemonic: write 1 or 0 to a destination register
@@ -128,7 +119,8 @@ const (
 	// add).
 	OperationFloatAddScalarSingle = "FADDS"
 
-	// OperationFloatCompare64Bits is the FCMPD mnemonic.
+	// OperationFloatCompare64Bits compares Fn with Fm and sets the condition flags in FCMPD
+	// Fm, Fn.
 	OperationFloatCompare64Bits = "FCMPD"
 
 	// OperationFloatConvertDoubleToSingle is the FCVTDS mnemonic.
@@ -150,12 +142,10 @@ const (
 	// float to an unsigned integer with round-toward-zero.
 	OperationFloatConvertToUnsignedInt64Bits = "FCVTZUD"
 
-	// OperationFloatDivideScalarDouble emits the ARM64 FDIVD mnemonic (scalar 64-bit float
-	// divide).
+	// OperationFloatDivideScalarDouble computes Fd = Fn / Fm in FDIVD Fm, Fn, Fd.
 	OperationFloatDivideScalarDouble = "FDIVD"
 
-	// OperationFloatDivideScalarSingle emits the ARM64 FDIVS mnemonic (scalar 32-bit float
-	// divide).
+	// OperationFloatDivideScalarSingle computes Fd = Fn / Fm in FDIVS Fm, Fn, Fd.
 	OperationFloatDivideScalarSingle = "FDIVS"
 
 	// OperationFloatMove32Bits emits the ARM64 FMOVS mnemonic (move 32-bit float).
@@ -165,8 +155,8 @@ const (
 	// 64-bit floating-point register.
 	OperationFloatMove64Bits = "FMOVD"
 
-	// OperationFloatMultiplyAddScalarSingle emits the ARM64 FMADDS mnemonic (scalar 32-bit
-	// float fused multiply-add).
+	// OperationFloatMultiplyAddScalarSingle computes Fd = Fa + Fn*Fm with one rounding in
+	// FMADDS Fm, Fa, Fn, Fd.
 	OperationFloatMultiplyAddScalarSingle = "FMADDS"
 
 	// OperationFloatMultiplyScalarDouble emits the ARM64 FMULD mnemonic (scalar 64-bit float
@@ -203,12 +193,10 @@ const (
 	// float square root).
 	OperationFloatSquareRootScalarSingle = "FSQRTS"
 
-	// OperationFloatSubtractScalarDouble emits the ARM64 FSUBD mnemonic (scalar 64-bit float
-	// subtract).
+	// OperationFloatSubtractScalarDouble computes Fd = Fn - Fm in FSUBD Fm, Fn, Fd.
 	OperationFloatSubtractScalarDouble = "FSUBD"
 
-	// OperationFloatSubtractScalarSingle emits the ARM64 FSUBS mnemonic (scalar 32-bit float
-	// subtract).
+	// OperationFloatSubtractScalarSingle computes Fd = Fn - Fm in FSUBS Fm, Fn, Fd.
 	OperationFloatSubtractScalarSingle = "FSUBS"
 
 	// OperationJump is the JMP pseudo-mnemonic.
@@ -220,13 +208,16 @@ const (
 	// OperationLoadPair is the LDP mnemonic: load two registers from adjacent memory.
 	OperationLoadPair = "LDP"
 
-	// OperationLogicalShiftLeft is the LSL mnemonic: logical left shift.
+	// OperationLogicalShiftLeft shifts Rn left into Rd. Use LSL Rm, Rn, Rd for a register
+	// count or LSL $n, Rn, Rd for an immediate.
 	OperationLogicalShiftLeft = "LSL"
 
-	// OperationLogicalShiftRight is the LSR mnemonic: logical (zero-filling) right shift.
+	// OperationLogicalShiftRight shifts Rn right with zero fill into Rd. Use LSR Rm, Rn, Rd
+	// for a register count or LSR $n, Rn, Rd for an immediate.
 	OperationLogicalShiftRight = "LSR"
 
-	// OperationLogicalShiftRight32Bits is the LSRW mnemonic: 32-bit logical shift right.
+	// OperationLogicalShiftRight32Bits shifts the low 32 bits of Rn right with zero fill
+	// into Rd. Use LSRW Rm, Rn, Rd for a register count or LSRW $n, Rn, Rd for an immediate.
 	OperationLogicalShiftRight32Bits = "LSRW"
 
 	// OperationMove16Bits is the MOVH mnemonic: move 2 bytes (one halfword).
@@ -346,10 +337,12 @@ const (
 	// OperationReturn is the RET mnemonic: return from a subroutine.
 	OperationReturn = "RET"
 
-	// OperationSignedDivide is the SDIV mnemonic: signed integer division.
+	// OperationSignedDivide computes the signed quotient Rn / Rm in SDIV Rm, Rn, Rd. A zero
+	// divisor gives zero.
 	OperationSignedDivide = "SDIV"
 
-	// OperationUnsignedDivide is the UDIV mnemonic: unsigned 64-bit division.
+	// OperationUnsignedDivide computes the unsigned quotient Rn / Rm in UDIV Rm, Rn, Rd. A
+	// zero divisor gives zero.
 	OperationUnsignedDivide = "UDIV"
 
 	// OperationSignedIntConvertToFloat64Bits is the SCVTFD mnemonic: convert a signed
@@ -364,7 +357,7 @@ const (
 	// OperationStorePair is the STP mnemonic: store two registers to adjacent memory.
 	OperationStorePair = "STP"
 
-	// OperationSubtract is the SUB mnemonic: integer subtraction.
+	// OperationSubtract computes Rd = Rn - Rm in SUB Rm, Rn, Rd.
 	OperationSubtract = "SUB"
 
 	// OperationTestBitAndBranchIfNotZero is the TBNZ mnemonic: branch when the specified bit
@@ -566,7 +559,8 @@ const (
 	// OperationVectorPopulationCount is the VCNT mnemonic.
 	OperationVectorPopulationCount = "VCNT"
 
-	// OperationVectorShiftLeftImmediate is the VSHL mnemonic.
+	// OperationVectorShiftLeftImmediate shifts each lane of Vn left by n bits into Vd using
+	// VSHL $n, Vn, Vd.
 	OperationVectorShiftLeftImmediate = "VSHL"
 
 	// OperationVectorSignedConvertToFloat is the VSCVTF mnemonic.
@@ -602,7 +596,8 @@ const (
 	// (a negative count shifts right).
 	OperationVectorSignedShiftLeftRegister = "VSSHL"
 
-	// OperationVectorSignedShiftRightImmediate is the VSSHR mnemonic.
+	// OperationVectorSignedShiftRightImmediate shifts each lane of Vn right arithmetically
+	// by n bits into Vd using VSSHR $n, Vn, Vd.
 	OperationVectorSignedShiftRightImmediate = "VSSHR"
 
 	// OperationVectorSignedToUnsignedSaturatingExtractNarrow is the VSQXTUN mnemonic.
@@ -629,10 +624,12 @@ const (
 	// VSUB Vm, Vn, Vd sets Vd = Vn - Vm.
 	OperationVectorSubtract = "VSUB"
 
-	// OperationVectorTableLookup is the VTBL mnemonic.
+	// OperationVectorTableLookup uses byte indices in Vm to select table entries for Vd.
+	// VTBL writes zero for an out-of-range index.
 	OperationVectorTableLookup = "VTBL"
 
-	// OperationVectorTableLookupExtension is the VTBX mnemonic.
+	// OperationVectorTableLookupExtension uses byte indices in Vm to select table entries
+	// for Vd. VTBX preserves the previous destination byte for an out-of-range index.
 	OperationVectorTableLookupExtension = "VTBX"
 
 	// OperationVectorTransposeEven is the VTRN1 mnemonic.
@@ -677,7 +674,8 @@ const (
 	// (a negative count shifts right).
 	OperationVectorUnsignedShiftLeftRegister = "VUSHL"
 
-	// OperationVectorUnsignedShiftRightImmediate is the VUSHR mnemonic.
+	// OperationVectorUnsignedShiftRightImmediate shifts each lane of Vn right logically by n
+	// bits into Vd using VUSHR $n, Vn, Vd.
 	OperationVectorUnsignedShiftRightImmediate = "VUSHR"
 
 	// OperationVectorUnzipEven is the VUZP1 mnemonic.

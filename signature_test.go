@@ -74,11 +74,12 @@ func TestNewSignatureLaysOutTheABI0Frame(t *testing.T) {
 			name: "small scalars align naturally",
 			arguments: []Parameter{
 				{Name: "flag", Kind: ParameterByte}, {Name: "count", Kind: ParameterWord32},
-				{Name: "scale", Kind: ParameterFloat32}, {Name: "value", Kind: ParameterFloat64},
+				{Name: "signed32", Kind: ParameterInt32}, {Name: "scale", Kind: ParameterFloat32},
+				{Name: "value", Kind: ParameterFloat64},
 			},
 			results:  nil,
 			frame:    "$0-24",
-			operands: map[string]string{"flag": "flag+0(FP)", "count": "count+4(FP)", "scale": "scale+8(FP)", "value": "value+16(FP)"},
+			operands: map[string]string{"flag": "flag+0(FP)", "count": "count+4(FP)", "signed32": "signed32+8(FP)", "scale": "scale+12(FP)", "value": "value+16(FP)"},
 		},
 	}
 	for _, testCase := range testCases {
@@ -139,6 +140,8 @@ func TestNewSignatureRejectsInvalidParameters(t *testing.T) {
 		results   []Parameter
 	}{
 		{name: "empty argument name", arguments: []Parameter{{Name: "", Kind: ParameterWord}}, results: nil},
+		{name: "argument name with punctuation", arguments: []Parameter{{Name: "a+0(FP)", Kind: ParameterWord}}, results: nil},
+		{name: "argument name starting with digit", arguments: []Parameter{{Name: "1arg", Kind: ParameterWord}}, results: nil},
 		{name: "empty result name", arguments: nil, results: []Parameter{{Name: "", Kind: ParameterWord}}},
 		{name: "unknown kind", arguments: []Parameter{{Name: "a", Kind: ParameterKind(99)}}, results: nil},
 		{name: "duplicate name", arguments: []Parameter{{Name: "a", Kind: ParameterWord}, {Name: "a", Kind: ParameterByte}}, results: nil},
@@ -197,8 +200,8 @@ func TestSignatureFramesPassGoVet(t *testing.T) {
 			name: "everyScalar",
 			arguments: []Parameter{
 				{Name: "b", Kind: ParameterByte}, {Name: "i8", Kind: ParameterInt8}, {Name: "w16", Kind: ParameterWord16},
-				{Name: "i16", Kind: ParameterInt16}, {Name: "w32", Kind: ParameterWord32}, {Name: "f32", Kind: ParameterFloat32},
-				{Name: "f64", Kind: ParameterFloat64}, {Name: "w", Kind: ParameterWord},
+				{Name: "i16", Kind: ParameterInt16}, {Name: "w32", Kind: ParameterWord32}, {Name: "i32", Kind: ParameterInt32},
+				{Name: "f32", Kind: ParameterFloat32}, {Name: "f64", Kind: ParameterFloat64}, {Name: "w", Kind: ParameterWord},
 			},
 			results: []Parameter{{Name: "ret", Kind: ParameterWord}},
 		},
@@ -212,24 +215,54 @@ func TestSignatureFramesPassGoVet(t *testing.T) {
 	}
 	moves := map[string]map[ParameterKind]string{
 		"amd64": {
-			ParameterWord: "MOVQ", ParameterWord32: "MOVL", ParameterByte: "MOVB", ParameterInt8: "MOVB",
+			ParameterWord: "MOVQ", ParameterWord32: "MOVL", ParameterInt32: "MOVL", ParameterByte: "MOVB", ParameterInt8: "MOVB",
 			ParameterWord16: "MOVW", ParameterInt16: "MOVW", ParameterFloat64: "MOVSD", ParameterFloat32: "MOVSS",
 		},
 		"arm64": {
-			ParameterWord: "MOVD", ParameterWord32: "MOVW", ParameterByte: "MOVB", ParameterInt8: "MOVB",
+			ParameterWord: "MOVD", ParameterWord32: "MOVW", ParameterInt32: "MOVW", ParameterByte: "MOVB", ParameterInt8: "MOVB",
 			ParameterWord16: "MOVH", ParameterInt16: "MOVH", ParameterFloat64: "FMOVD", ParameterFloat32: "FMOVS",
 		},
+		"ppc64le": {
+			ParameterWord: "MOVD", ParameterWord32: "MOVWZ", ParameterInt32: "MOVW", ParameterByte: "MOVBZ", ParameterInt8: "MOVB",
+			ParameterWord16: "MOVHZ", ParameterInt16: "MOVH", ParameterFloat64: "FMOVD", ParameterFloat32: "FMOVS",
+		},
+		"ppc64": {
+			ParameterWord: "MOVD", ParameterWord32: "MOVWZ", ParameterInt32: "MOVW", ParameterByte: "MOVBZ", ParameterInt8: "MOVB",
+			ParameterWord16: "MOVHZ", ParameterInt16: "MOVH", ParameterFloat64: "FMOVD", ParameterFloat32: "FMOVS",
+		},
+		"s390x": {
+			ParameterWord: "MOVD", ParameterWord32: "MOVWZ", ParameterInt32: "MOVW", ParameterByte: "MOVBZ", ParameterInt8: "MOVB",
+			ParameterWord16: "MOVHZ", ParameterInt16: "MOVH", ParameterFloat64: "FMOVD", ParameterFloat32: "FMOVS",
+		},
+		"wasm": {
+			ParameterWord: "MOVD", ParameterWord32: "MOVW", ParameterInt32: "MOVW", ParameterByte: "MOVB", ParameterInt8: "MOVB",
+			ParameterWord16: "MOVH", ParameterInt16: "MOVH", ParameterFloat64: "MOVD", ParameterFloat32: "MOVW",
+		},
 	}
-	registers := map[string][2]string{"amd64": {"AX", "X0"}, "arm64": {"R0", "F0"}}
+	registers := map[string][2]string{
+		"amd64":   {"AX", "X0"},
+		"arm64":   {"R0", "F0"},
+		"ppc64le": {"R3", "F0"},
+		"ppc64":   {"R3", "F0"},
+		"s390x":   {"R2", "F0"},
+		"wasm":    {"R0", "R0"},
+	}
 	goTypes := map[ParameterKind]string{
-		ParameterWord: "int64", ParameterWord32: "int32", ParameterByte: "byte", ParameterInt8: "int8",
+		ParameterWord: "int64", ParameterWord32: "uint32", ParameterInt32: "int32", ParameterByte: "byte", ParameterInt8: "int8",
 		ParameterWord16: "uint16", ParameterInt16: "int16", ParameterFloat64: "float64", ParameterFloat32: "float32",
 		ParameterSlice: "[]float32", ParameterString: "string",
 	}
 
 	directory := t.TempDir()
 	declarations := []string{"package probe\n"}
-	assembly := map[string][]string{"amd64": {"#include \"textflag.h\"\n"}, "arm64": {"#include \"textflag.h\"\n"}}
+	assembly := map[string][]string{
+		"amd64":   {"#include \"textflag.h\"\n"},
+		"arm64":   {"#include \"textflag.h\"\n"},
+		"ppc64le": {"#include \"textflag.h\"\n"},
+		"ppc64":   {"#include \"textflag.h\"\n"},
+		"s390x":   {"#include \"textflag.h\"\n"},
+		"wasm":    {"#include \"textflag.h\"\n"},
+	}
 	for _, function := range functions {
 		signature, err := NewSignature(function.arguments, function.results)
 		require.NoError(t, err)
@@ -264,9 +297,13 @@ func TestSignatureFramesPassGoVet(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600))
 	}
 	for architecture, lines := range assembly {
+		goos := "linux"
+		if architecture == "wasm" {
+			goos = "js"
+		}
 		vet := exec.CommandContext(t.Context(), goBinary, "vet", "./...")
 		vet.Dir = directory
-		vet.Env = append(os.Environ(), "GOWORK=off", "GOOS=linux", "GOARCH="+architecture)
+		vet.Env = append(os.Environ(), "GOWORK=off", "GOOS="+goos, "GOARCH="+architecture)
 		output, err := vet.CombinedOutput()
 		require.NoErrorf(t, err, "go vet rejected the %s frames:\n%s\n%s", architecture, output, strings.Join(lines, "\n"))
 	}

@@ -12,8 +12,9 @@ License in the accompanying LICENSE file or at:
 
 asmgen was originally developed as part of the Piko web framework
 (https://github.com/piko-sh/piko), which uses it to generate the per-architecture
-Plan 9 assembly for its bytecode interpreter dispatch loop. asmgen is standalone
-and depends on no other PolitePixels module.
+Plan 9 assembly for its bytecode interpreter dispatch loop. asmgen depends on
+piko.sh/safedisk for confined, atomic filesystem writes, and on piko.sh/asmast for
+parsing emitted handler bodies.
 
 This project stands against fascism, authoritarianism, and all forms of
 oppression. We built this to help people, not to enable those who would strip
