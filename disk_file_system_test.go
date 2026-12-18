@@ -230,14 +230,6 @@ func TestDiskFileSystemPropagatesSandboxErrors(t *testing.T) {
 			operation: func(fileSystem *DiskFileSystem) error { return fileSystem.WriteFile(t.Context(), "b.s", nil) },
 		},
 		{
-			name:      "stat failure",
-			configure: func(sandbox *safedisk.MockSandbox) { sandbox.StatErr = sandboxError },
-			operation: func(fileSystem *DiskFileSystem) error {
-				_, err := fileSystem.ReadFile(t.Context(), "b.s")
-				return err
-			},
-		},
-		{
 			name:      "read failure",
 			configure: func(sandbox *safedisk.MockSandbox) { sandbox.ReadFileLimitErr = sandboxError },
 			operation: func(fileSystem *DiskFileSystem) error {

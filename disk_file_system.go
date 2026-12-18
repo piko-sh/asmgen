@@ -150,8 +150,7 @@ func (d *DiskFileSystem) WriteFile(ctx context.Context, path string, data []byte
 
 // ReadFile reads a regular file within the configured size limit.
 //
-// A named pipe can still block the open if it replaces the file after the type check. The
-// size check cannot detect edits that preserve the length.
+// The size check cannot detect edits that preserve the length.
 //
 // Takes path (string) which is the file path, relative to the project root.
 //
@@ -168,14 +167,10 @@ func (d *DiskFileSystem) ReadFile(ctx context.Context, path string) ([]byte, err
 		return nil, err
 	}
 	cleaned := filepath.Clean(path)
-	info, err := d.sandbox.Stat(cleaned)
-	if err != nil {
-		return nil, fmt.Errorf("reading %q: %w", cleaned, err)
-	}
-	if !info.Mode().IsRegular() {
+	data, size, err := d.sandbox.ReadFileLimit(cleaned, d.maximumReadBytes)
+	if errors.Is(err, safedisk.ErrNotRegularFile) {
 		return nil, fmt.Errorf("%w: %q is not a regular file", ErrInvalidPath, cleaned)
 	}
-	data, size, err := d.sandbox.ReadFileLimit(cleaned, d.maximumReadBytes)
 	if errors.Is(err, safedisk.ErrFileExceedsLimit) {
 		if size <= d.maximumReadBytes {
 			return nil, fmt.Errorf("%w: %q grew past the %d byte read limit while being read",
